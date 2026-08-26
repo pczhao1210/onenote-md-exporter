@@ -104,10 +104,22 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             int cmptPage = 0;
             foreach (Page page in allPages)
             {
+                if (!RenewOneNoteConnectionIfNeeded(cmptPage))
+                {
+                    result.PagesOnError += allPages.Count - cmptPage;
+                    break;
+                }
+
                 Log.Information($"- {Localizer.GetString("Page")} {++cmptPage}/{allPages.Count} : {page.Parent.Title} / {page.TitleWithPageLevelTabulation}");
                 var success = ExportPage(page);
 
                 if (!success) result.PagesOnError++;
+                if (OneNoteApp.Instance == null)
+                {
+                    result.PagesOnError += allPages.Count - cmptPage;
+                    Log.Error("Stopping the notebook export because the OneNote connection is unavailable.");
+                    break;
+                }
             }
 
             return result;

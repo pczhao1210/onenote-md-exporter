@@ -1,4 +1,5 @@
 ﻿using Microsoft.Office.Interop.OneNote;
+using System;
 using System.Runtime.InteropServices;
 
 namespace alxnbl.OneNoteMdExporter.Models
@@ -16,10 +17,23 @@ namespace alxnbl.OneNoteMdExporter.Models
         // Releasing COM object to avoid ghost OneNote.exe
         public static void CleanUp()
         {
-            if (Instance != null)
+            var instance = Instance;
+            Instance = null;
+
+            if (instance != null)
             {
-                Marshal.ReleaseComObject(Instance);
-                Instance = null;
+                // Release pending RCWs before creating another automation connection.
+                try
+                {
+                    Marshal.FinalReleaseComObject(instance);
+                }
+                finally
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
             }
         }
     }

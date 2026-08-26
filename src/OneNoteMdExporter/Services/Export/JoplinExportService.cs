@@ -4,6 +4,7 @@ using alxnbl.OneNoteMdExporter.Models;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -16,13 +17,18 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     /// </summary>
     public class JoplinExportService : ExportServiceBase
     {
+        private const string JoplinResourceFolderName = "resources";
+
         protected override string ExportFormatCode { get; } = "joplin-raw-dir";
 
-        private static string GetNoteBookFolderRoot(Node node)
-            => Path.Combine(node.GetNotebook().ExportFolder, node.GetNotebook().GetNotebookPath());
+        internal static string GetNoteBookFolderRoot(Node node)
+            => node.GetNotebook().ExportFolder;
+
+        protected override string GetExportContentFolderPath(Notebook notebook)
+            => notebook.ExportFolder;
         
         protected override string GetResourceFolderPath(Page node)
-            => Path.Combine(GetNoteBookFolderRoot(node), AppSettings.ResourceFolderName);
+            => Path.Combine(GetNoteBookFolderRoot(node), JoplinResourceFolderName);
 
         protected override string GetPageMdFilePath(Page page)
             => Path.Combine(GetNoteBookFolderRoot(page), page.Id + ".md");
@@ -36,7 +42,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         /// <param name="oneNoteFilePath">Original file path of the file in OneNote</param>
         /// <returns></returns>
         protected override string GetAttachmentFilePath(Attachement attachment)
-            => Path.Combine(GetResourceFolderPath(attachment.ParentPage), attachment.Id + Path.GetExtension(attachment.FriendlyFileName));
+            => Path.Combine(
+                GetResourceFolderPath(attachment.ParentPage),
+                attachment.Id + Path.GetExtension(attachment.FriendlyFileName).ToLowerInvariant());
 
         protected override string GetAttachmentMdReference(Attachement attachment)
             => $":/{attachment.Id}";
@@ -104,6 +112,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             int cmptPage = 0;
             foreach (Page page in allPages)
             {
+                if (!RenewOneNoteConnectionIfNeeded(cmptPage))
+                {
+                    result.PagesOnError += allPages.Count - cmptPage;
+                    break;
+                }
+
                 if (AppSettings.ProcessingOfPageHierarchy == PageHierarchyEnum.HierarchyAsFolderTree)
                 {
                     MovePageHierarchyInADedicatedNotebook(page);
@@ -113,6 +127,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var success = ExportPage(page);
 
                 if (!success) result.PagesOnError++;
+                if (OneNoteApp.Instance == null)
+                {
+                    result.PagesOnError += allPages.Count - cmptPage;
+                    Log.Error("Stopping the notebook export because the OneNote connection is unavailable.");
+                    break;
+                }
             }
 
             return result;
@@ -158,30 +178,31 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
-        private string GetJoplinAttachmentMetadata(Attachement attach)
+        internal static string GetJoplinAttachmentMetadata(Attachement attach, string exportFilePath)
         {
-
-            var exportFilePath = GetAttachmentFilePath(attach);
-            var exportFileName = Path.GetFileName(exportFilePath);
-
             var sb = new StringBuilder();
-            sb.Append($"{exportFileName}\n");
+            sb.Append($"{SanitizeJoplinTitle(attach.FriendlyFileName)}\n");
 
             var data = new Dictionary<string, string>
             {
                 ["id"] = attach.Id,
                 ["mime"] = MimeTypes.GetMimeType(exportFilePath),
-                ["filename"] = attach.FriendlyFileName,
-                ["updated_time"] = attach.ParentPage.LastModificationDate.ToString("s"),
-                ["user_updated_time"] = attach.ParentPage.LastModificationDate.ToString("s"),
-                ["created_time"] = attach.ParentPage.CreationDate.ToString("s"),
-                ["user_created_time"] = attach.ParentPage.CreationDate.ToString("s"),
+                ["filename"] = "",
+                ["created_time"] = FormatJoplinDate(attach.ParentPage.CreationDate),
+                ["updated_time"] = FormatJoplinDate(attach.ParentPage.LastModificationDate),
+                ["user_created_time"] = FormatJoplinDate(attach.ParentPage.CreationDate),
+                ["user_updated_time"] = FormatJoplinDate(attach.ParentPage.LastModificationDate),
                 ["file_extension"] = Path.GetExtension(exportFilePath).Replace(".", ""),
                 ["encryption_cipher_text"] = "",
                 ["encryption_applied"] = "0",
                 ["encryption_blob_encrypted"] = "0",
                 ["size"] = new FileInfo(exportFilePath).Length.ToString(),
+                ["share_id"] = "",
                 ["is_shared"] = "0",
+                ["master_key_id"] = "",
+                ["user_data"] = "",
+                ["blob_updated_time"] = ToUnixTimeMilliseconds(attach.ParentPage.LastModificationDate).ToString(),
+                ["is_locked"] = "0",
                 ["type_"] = "4"
             };
 
@@ -192,6 +213,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
             return sb.ToString();
         }
+
+        private static string SanitizeJoplinTitle(string title)
+            => (title ?? "Resource").Replace('\r', ' ').Replace('\n', ' ');
+
+        private static string FormatJoplinDate(DateTime value)
+            => value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+        private static long ToUnixTimeMilliseconds(DateTime value)
+            => new DateTimeOffset(value.ToUniversalTime()).ToUnixTimeMilliseconds();
 
         private static void InsertJoplinNodeMetadataFooter(Node node, ref string mdFileContent)
         {
@@ -213,13 +243,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 ["id"] = node.Id,
                 ["parent_id"] = node.Parent?.Id ?? "",
                 ["is_shared"] = "0",
+                ["share_id"] = "",
                 ["encryption_applied"] = "0",
                 ["encryption_cipher_text"] = "",
-
-                ["updated_time"] = node.LastModificationDate.ToString("s"),
-                ["user_updated_time"] = node.LastModificationDate.ToString("s"),
-                ["created_time"] = node.CreationDate.ToString("s"),
-                ["user_created_time"] = node.CreationDate.ToString("s")
+                ["master_key_id"] = "",
+                ["user_data"] = "",
+                ["deleted_time"] = "0",
+                ["updated_time"] = FormatJoplinDate(node.LastModificationDate),
+                ["user_updated_time"] = FormatJoplinDate(node.LastModificationDate),
+                ["created_time"] = FormatJoplinDate(node.CreationDate),
+                ["user_created_time"] = FormatJoplinDate(node.CreationDate)
             };
 
 
@@ -239,10 +272,14 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 data["application_data"] = "";
                 data["order"] = (100000000 - page2.PageSectionOrder * 100000).ToString(); // TODO: replace by the same algorithm used in Joplin to affect page order
                 data["markup_language"] = "1";
+                data["conflict_original_id"] = "";
+                data["is_locked"] = "0";
+                data["extracted_resource_ids"] = "";
                 data["type_"] = "1";
             }
             else
             {
+                data["icon"] = "";
                 data["type_"] = "2";
             }
 
@@ -271,7 +308,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         protected override void FinalizeExportPageAttachments(Page page, Attachement attachment)
         {
             // Create joplin md file for the attachment
-            File.WriteAllText(GetJoplinAttachmentMdFilePath(page, attachment.Id), GetJoplinAttachmentMetadata(attachment));
+            var exportFilePath = GetAttachmentFilePath(attachment);
+            File.WriteAllText(
+                GetJoplinAttachmentMdFilePath(page, attachment.Id),
+                GetJoplinAttachmentMetadata(attachment, exportFilePath));
+        }
+
+        protected override void CleanupExportPageAttachmentArtifacts(Page page, Attachement attachment)
+        {
+            TryDeleteExportArtifact(GetJoplinAttachmentMdFilePath(page, attachment.Id), page);
         }
 
         protected override void PrepareFolders(Page page)

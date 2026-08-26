@@ -18,7 +18,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         {
             var res = TestHelper.RunExporter("2", "TestBloc", "Image", "Simple image");
 
-            throw new NotImplementedException();
+            Assert.That(res.exitCode, Is.Zero, res.output);
         }
     }
 }

@@ -43,6 +43,9 @@ Command line is supported, run `OneNoteMdExporter.exe --help` for instructions.
 * Settings
   * `ProcessingOfPageHierarchy` : page hierarchy as parent folder of md file (ParentPage\Child Page.md ; default value) or as md file prefix (ParentPage_ChildPage.md)
   * `ResourceFolderLocation` : images and file attachments can be stored in a single folder at the root of the export or in a folder next to each md file
+  * `OneNoteConnectionRenewalPageInterval` : renew the OneNote automation connection periodically to reduce blank images during large exports (`0` disables it)
+  * `ValidateExportedImages` : report raster images that cannot be decoded or appear blank while preserving the exported file
+  * `PanDocTimeoutSeconds` : stop a stalled Pandoc conversion after the configured duration (`0` disables the timeout)
   * `AddFrontMatterHeader` : add a YAML header containing page metadata at the beginning of each md file
     ```yaml
     ---
@@ -63,6 +66,7 @@ Command line is supported, run `OneNoteMdExporter.exe --help` for instructions.
 ## Joplin Raw Directory
 
 * Import format of the  [Joplin](https://github.com/laurent22/joplin) app
+* The displayed export directory is the Raw import root and directly contains item `.md` files and the `resources` folder
 * More details [available here](/doc/migration-to-joplin.md)
 
 # Features and limitations
@@ -103,6 +107,11 @@ ___
 
 * Some of my images are lost / broken during export
   * Try to enable the option `Download all files and images` from `File -> Options -> Sync`. Force synchronisation of your notebook and try again the export.
+  * The exporter reports missing or empty Pandoc media as page errors instead of silently writing broken links. For large exports, keep `OneNoteConnectionRenewalPageInterval` enabled.
+
+* Joplin creates many attachment conflicts after importing a raw directory
+  * Use a current Joplin release and finish the import before enabling synchronisation. Older Joplin releases could expose resource metadata before the corresponding file was copied.
+  * Import into a new profile or an empty sync target when replacing a previous migration.
 
 # Technical characteristics
 

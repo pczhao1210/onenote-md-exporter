@@ -9,6 +9,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using System.Web;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace alxnbl.OneNoteMdExporter.Services
 {
@@ -45,7 +46,7 @@ namespace alxnbl.OneNoteMdExporter.Services
                 FileName = pandocPath,
                 Arguments = arguments,
                 UseShellExecute = false,
-                CreateNoWindow = false,
+                CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
@@ -54,8 +55,44 @@ namespace alxnbl.OneNoteMdExporter.Services
 
             try
             {
-                using Process exeProcess = Process.Start(startInfo);
+                using Process exeProcess = Process.Start(startInfo)
+                    ?? throw new InvalidOperationException("Unable to start Pandoc.");
+                Task<string> standardOutputTask = exeProcess.StandardOutput.ReadToEndAsync();
+                Task<string> standardErrorTask = exeProcess.StandardError.ReadToEndAsync();
+
+                var exited = true;
+                if (AppSettings.PanDocTimeoutSeconds > 0)
+                {
+                    var timeoutMilliseconds = (int)Math.Min(
+                        int.MaxValue,
+                        AppSettings.PanDocTimeoutSeconds * 1000L);
+                    exited = exeProcess.WaitForExit(timeoutMilliseconds);
+                }
+                else
+                {
+                    exeProcess.WaitForExit();
+                }
+
+                if (!exited)
+                {
+                    try
+                    {
+                        exeProcess.Kill(true);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Process exited between the timeout and termination request.
+                    }
+
+                    exeProcess.WaitForExit();
+                    throw new TimeoutException(
+                        $"Pandoc conversion exceeded the {AppSettings.PanDocTimeoutSeconds}-second timeout.");
+                }
+
+                // Ensure redirected asynchronous output has been fully drained.
                 exeProcess.WaitForExit();
+                var standardOutput = standardOutputTask.GetAwaiter().GetResult();
+                var standardError = standardErrorTask.GetAwaiter().GetResult();
 
                 if (exeProcess.ExitCode == 0)
                 {
@@ -63,7 +100,7 @@ namespace alxnbl.OneNoteMdExporter.Services
 
 
                     if (AppSettings.Debug)
-                        Log.Debug($"Pandoc output: {exeProcess.StandardOutput.ReadToEnd()}");
+                        Log.Debug($"Pandoc output: {standardOutput}");
 
                     File.Delete(inputFilePath);
 
@@ -74,8 +111,7 @@ namespace alxnbl.OneNoteMdExporter.Services
                 else
                 {
                     Log.Error($"{page.Id} : Pandoc error");
-                    var pandocError = exeProcess.StandardError.ReadToEnd();
-                    Log.Error("Pandoc error output: {0}", pandocError);
+                    Log.Error("Pandoc error output: {0}", standardError);
 
                     throw new Exception("Error during PanDoc execution");
                 }

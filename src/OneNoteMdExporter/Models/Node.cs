@@ -25,6 +25,8 @@ namespace alxnbl.OneNoteMdExporter.Models
 
         public string OneNotePath { get; set; }
 
+        public string OverridePathName { get; internal set; }
+
         public void ReplaceParent(Node newParentNode)
         {
             Parent.Childs.Remove(this);
@@ -49,7 +51,9 @@ namespace alxnbl.OneNoteMdExporter.Models
             if (Parent == null)
                 return Title.RemoveInvalidFileNameChars().Left(pageTitleMaxLength);
             else
-                return Path.Combine(Parent.GetPath(pageTitleMaxLength), Title.RemoveInvalidFileNameChars().Left(pageTitleMaxLength));
+                return Path.Combine(
+                    Parent.GetPath(pageTitleMaxLength),
+                    OverridePathName ?? Title.RemoveInvalidFileNameChars().TrimEnd().Left(pageTitleMaxLength));
         }
 
         public string GetAbsolutePath(int pageTitleMaxLength) => string.Concat("\\", GetPath(pageTitleMaxLength));

@@ -4,6 +4,7 @@ using Microsoft.VisualBasic.FileIO;
 using Serilog;
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Xml.Linq;
 
 namespace alxnbl.OneNoteMdExporter.Models
@@ -78,10 +79,30 @@ namespace alxnbl.OneNoteMdExporter.Models
         {
             if (OneNoteId != null)
             {
-                OneNoteApp.Instance.CloseNotebook(OneNoteId, true);
-                FileSystem.DeleteDirectory(OneNotePath, UIOption.OnlyErrorDialogs, RecycleOption.DeletePermanently);
-                
-                OneNoteId = null;
+                try
+                {
+                    OneNoteApp.Instance?.CloseNotebook(OneNoteId, true);
+                }
+                catch (COMException ex)
+                {
+                    Log.Warning(ex, "Unable to close the temporary OneNote notebook.");
+                }
+
+                try
+                {
+                    if (Directory.Exists(OneNotePath))
+                        FileSystem.DeleteDirectory(OneNotePath, UIOption.OnlyErrorDialogs, RecycleOption.DeletePermanently);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning(ex, "Unable to delete the temporary OneNote notebook at '{Path}'.", OneNotePath);
+                }
+                finally
+                {
+                    OneNoteId = null;
+                    OneNotePath = null;
+                    SectionOneNoteId = null;
+                }
             }
         }
     }

@@ -22,10 +22,29 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     /// </summary>
     public abstract class ExportServiceBase : IExportService
     {
+        private static readonly Regex HtmlImageTagRegex = new(
+            @"<img\b[^>]*>",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex HtmlImageSourceRegex = new(
+            @"\bsrc\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex HtmlImageAltRegex = new(
+            @"\balt\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex MarkdownImageRegex = new(
+            @"!\[(?<alt>(?:\\.|[^\]])*)\]\(\s*(?:<(?<angle>[^>]+)>|(?<plain>(?:\\.|[^\s\)])+))(?:\s+(?:""[^""]*""|'[^']*'|\([^)]*\)))?\s*\)",
+            RegexOptions.Compiled);
+
         protected abstract string ExportFormatCode { get; }
 
         protected static string GetNotebookFolderPath(Notebook notebook)
             => Path.Combine(notebook.ExportFolder, notebook.GetNotebookPath());
+
+        protected virtual string GetExportContentFolderPath(Notebook notebook)
+            => GetNotebookFolderPath(notebook);
 
         /// <summary>
         /// Return location in the export folder of an attachment file
@@ -57,6 +76,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             try
             {
                 OneNoteApp.Instance.FillNodebookTree(notebook);
+                EnsureSectionPathUniqueness(notebook);
             }
             catch (Exception ex)
             {
@@ -73,10 +93,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
         public abstract NotebookExportResult ExportNotebookInTargetFormat(Notebook notebook, string sectionNameFilter = "", string pageNameFilter = "");
 
-        private static void CleanUpFolder(Notebook notebook)
+        private void CleanUpFolder(Notebook notebook)
         {
             // Cleanup Notebook export folder
-            DirectoryHelper.ClearFolder(GetNotebookFolderPath(notebook));
+            DirectoryHelper.ClearFolder(GetExportContentFolderPath(notebook));
 
             // Cleanup temp folder
             DirectoryHelper.ClearFolder(GetTmpFolder(notebook));
@@ -97,6 +117,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         {
             try
             {
+                // A retry reuses the Page model, so discard resources collected by the failed attempt.
+                page.Attachements.Clear();
+
                 OneNoteApp.Instance.GetPageContent(page.OneNoteId, out var xmlPageContentStr, PageInfo.piBinaryDataFileType);
 
                 // Alternative : return page content without binaries
@@ -144,7 +167,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 {
                     // If debug mode enabled, copy the page docx file next to the page md file
                     var docxFilePath = Path.ChangeExtension(GetPageMdFilePath(page), "docx");
-                    File.Copy(docxFileTmpFile, docxFilePath);
+                    File.Copy(docxFileTmpFile, docxFilePath, true);
                 }
 
                 // Convert docx file into Md using PanDoc
@@ -159,13 +182,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 File.Delete(docxFileTmpFile);
 
+                var imagesExported = true;
+
                 // Copy images extracted from DocX to Export folder and add them in the list of attachments of the page
                 try
                 {
-                    ExtractImagesToResourceFolder(page, ref pageMd);
+                    imagesExported = ExtractImagesToResourceFolder(page, ref pageMd);
                 }
                 catch (COMException ex)
                 {
+                    imagesExported = false;
                     if (ex.Message.Contains("0x800706BE"))
                     {
                         LogError(page, ex, Localizer.GetString("ErrorWhileStartingOnenote"));
@@ -175,6 +201,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 }
                 catch (Exception ex)
                 {
+                    imagesExported = false;
                     LogError(page, ex, Localizer.GetString("ErrorImageExtract"));
                 }
 
@@ -192,10 +219,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 WritePageMdFile(page, pageMd);
 
-                return true;
+                return imagesExported;
             }
             catch (Exception ex)
             {
+                CleanupFailedPageArtifacts(page);
+
                 if (ex.Message.Contains("0x800706BE"))
                 {
                     LogError(page, ex, string.Format(Localizer.GetString("ErrorDuringPageProcessingIsOneNoteRunning"), page.TitleWithPageLevelTabulation, page.Id, ex.Message));
@@ -210,9 +239,20 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                         LogError(page, ex, string.Format(Localizer.GetString("ErrorDuringPageProcessingRetryInProgress"), page.TitleWithPageLevelTabulation, page.Id, ex.Message, delayBeforeRetrySeconds));
 
                         // Recreate OneNote COM component to avoid "Server RPC not available" errors
-                        OneNoteApp.CleanUp();
-                        Thread.Sleep(delayBeforeRetrySeconds * 1000);
-                        OneNoteApp.RenewInstance();
+                        try
+                        {
+                            OneNoteApp.CleanUp();
+                            Thread.Sleep(delayBeforeRetrySeconds * 1000);
+                            OneNoteApp.RenewInstance();
+                        }
+                        catch (Exception renewalException)
+                        {
+                            LogError(
+                                page,
+                                renewalException,
+                                $"Unable to renew the OneNote connection: {renewalException.Message}");
+                            return false;
+                        }
 
                         var retrySuccess = ExportPage(page, true);
                         if (retrySuccess)
@@ -238,6 +278,54 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         }
 
         protected abstract string GetPageWikilink(string linkText, string mdFilePath, string pageId);
+
+        protected static bool RenewOneNoteConnectionIfNeeded(int completedPageCount)
+        {
+            var interval = AppSettings.OneNoteConnectionRenewalPageInterval;
+            if (interval <= 0 || completedPageCount == 0 || completedPageCount % interval != 0)
+                return true;
+
+            try
+            {
+                Log.Information("Renewing the OneNote connection after {PageCount} exported pages.", completedPageCount);
+                OneNoteApp.RenewInstance();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Unable to renew the OneNote connection after {PageCount} exported pages.", completedPageCount);
+                return false;
+            }
+        }
+
+        internal static void EnsureSectionPathUniqueness(Node parent)
+        {
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var section in parent.Childs.OfType<Section>())
+            {
+                var baseName = section.Title
+                    .RemoveInvalidFileNameChars()
+                    .TrimEnd()
+                    .Left(AppSettings.MdMaxFileLength)
+                    .TrimEnd(' ', '.');
+
+                if (string.IsNullOrWhiteSpace(baseName))
+                    baseName = "section";
+
+                var candidate = baseName;
+                var suffixNumber = 1;
+                while (!usedNames.Add(candidate))
+                {
+                    var suffix = $"-{suffixNumber++}";
+                    var prefixLength = Math.Max(0, AppSettings.MdMaxFileLength - suffix.Length);
+                    candidate = baseName.Left(prefixLength).TrimEnd(' ', '.') + suffix;
+                }
+
+                section.OverridePathName = candidate;
+                EnsureSectionPathUniqueness(section);
+            }
+        }
 
         /// <summary>
         /// Pre-process OneNote XML page for: Sections unfold, Convert OneNote tags to #hash-tags, Keep checkboxes, etc.
@@ -556,17 +644,19 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         /// </summary>
         /// <param name="pageMdFileContent"></param>
         /// <param name="attach"></param>
-        private static void InsertPageMdAttachmentReference(ref string pageMdFileContent, Attachement attach, Func<Attachement, string> getAttachMdReferenceMethod)
+        internal static void InsertPageMdAttachmentReference(ref string pageMdFileContent, Attachement attach, Func<Attachement, string> getAttachMdReferenceMethod)
         {
-            var pageMdFileContentModified = Regex.Replace(pageMdFileContent, "(\\\\<){2}(?<fileName>.*)(\\\\>){2}", delegate (Match match)
+            var replaced = false;
+            var pageMdFileContentModified = Regex.Replace(pageMdFileContent, "(\\\\<){2}(?<fileName>.*?)(\\\\>){2}", delegate (Match match)
             {
                 var refFileName = match.Groups["fileName"]?.Value ?? "";
                 var attachOriginalFileName = attach.OneNotePreferredFileName;
                 var attachMdRef = getAttachMdReferenceMethod(attach);
 
-                if (refFileName.Equals(attachOriginalFileName))
+                if (!replaced && refFileName.Equals(attachOriginalFileName, StringComparison.OrdinalIgnoreCase))
                 {
                     // reference found is corresponding to the attachment being processed
+                    replaced = true;
                     return $"[{attachOriginalFileName}]({attachMdRef})";
                 }
                 else
@@ -586,80 +676,275 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         /// <param name="page">Section page</param>
         /// <param name="mdFileContent">Content of the MD file</param>
         /// <param name="resourceFolderPath">The path to the notebook folder where store attachments</param>
-        public void ExtractImagesToResourceFolder(Page page, ref string mdFileContent)
+        public bool ExtractImagesToResourceFolder(Page page, ref string mdFileContent)
         {
-            
-            string processImgTag(string tag, bool outputHtmlTag)
+            var allImagesExported = true;
+            var copiedSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            Attachement exportImage(string sourceReference)
             {
-                // http://regexstorm.net/tester
-                string regexImgAttributes = "<img src=\"(?<src>[^\"]+)\".* />";
+                if (IsExternalImageReference(sourceReference))
+                    return null;
 
-                MatchCollection matches = Regex.Matches(tag, regexImgAttributes, RegexOptions.IgnoreCase);
-                Match imgMatch = matches[0];
+                string sourcePath;
+                try
+                {
+                    sourcePath = ResolvePandocImagePath(page, sourceReference);
+                }
+                catch (ArgumentException ex)
+                {
+                    LogImageExportWarning(page, sourceReference, ex.Message);
+                    allImagesExported = false;
+                    return null;
+                }
+                catch (NotSupportedException ex)
+                {
+                    LogImageExportWarning(page, sourceReference, ex.Message);
+                    allImagesExported = false;
+                    return null;
+                }
+                catch (UriFormatException ex)
+                {
+                    LogImageExportWarning(page, sourceReference, ex.Message);
+                    allImagesExported = false;
+                    return null;
+                }
+                catch (InvalidDataException ex)
+                {
+                    LogImageExportWarning(page, sourceReference, ex.Message);
+                    allImagesExported = false;
+                    return null;
+                }
 
-                var panDocHtmlImgTagPath = Path.GetFullPath(imgMatch.Groups["src"].Value);
-                panDocHtmlImgTagPath = WebUtility.HtmlDecode(panDocHtmlImgTagPath);
-                Attachement imgAttach = page.ImageAttachements.Where(img => PathExtensions.PathEquals(img.ActualSourceFilePath, panDocHtmlImgTagPath)).FirstOrDefault();
+                if (!File.Exists(sourcePath))
+                {
+                    LogImageExportWarning(page, sourceReference, "Pandoc did not create the referenced media file.");
+                    allImagesExported = false;
+                    return null;
+                }
 
-                // Only add a new attachment if this is the first time the image is referenced in the page
+                if (new FileInfo(sourcePath).Length == 0)
+                {
+                    LogImageExportWarning(page, sourceReference, "Pandoc created an empty media file.");
+                    allImagesExported = false;
+                    return null;
+                }
+
+                if (AppSettings.ValidateExportedImages
+                    && !ImageValidationHelper.TryValidate(sourcePath, out var validationError))
+                {
+                    LogImageExportWarning(page, sourceReference, validationError);
+                    allImagesExported = false;
+                }
+
+                var imgAttach = page.ImageAttachements
+                    .FirstOrDefault(img => PathExtensions.PathEquals(img.ActualSourceFilePath, sourcePath));
+                var attachmentAdded = false;
+
                 if (imgAttach == null)
                 {
-                    // Add a new attachment to current page
                     imgAttach = new Attachement(page)
                     {
                         Type = AttachementType.Image,
-                        ActualSourceFilePath = Path.GetFullPath(panDocHtmlImgTagPath),
-                        OriginalUserFilePath = Path.GetFullPath(panDocHtmlImgTagPath) // Not really a user file path but a PanDoc temp file
+                        ActualSourceFilePath = sourcePath,
+                        OriginalUserFilePath = sourcePath,
+                        PanDocFilePath = sourceReference
                     };
 
                     page.Attachements.Add(imgAttach);
-
                     EnsureAttachmentFileIsNotUsed(page, imgAttach);
+                    attachmentAdded = true;
                 }
 
-                var attachRef = GetAttachmentMdReference(imgAttach);
-                var refLabel = Path.GetFileNameWithoutExtension(imgAttach.ActualSourceFilePath);
+                if (!copiedSourcePaths.Contains(sourcePath))
+                {
+                    var attachmentPath = GetAttachmentFilePath(imgAttach);
 
-                if (outputHtmlTag)
-                    return $"<img src=\"{attachRef}\" alt=\"{refLabel}\" />";
-                else
-                    return $"![{refLabel}]({attachRef})";
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(attachmentPath));
+                        File.Copy(sourcePath, attachmentPath);
+                        copiedSourcePaths.Add(sourcePath);
+                    }
+                    catch (IOException ex)
+                    {
+                        if (attachmentAdded)
+                            page.Attachements.Remove(imgAttach);
+                        LogImageExportWarning(page, sourceReference, ex.Message);
+                        allImagesExported = false;
+                        return null;
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        if (attachmentAdded)
+                            page.Attachements.Remove(imgAttach);
+                        LogImageExportWarning(page, sourceReference, ex.Message);
+                        allImagesExported = false;
+                        return null;
+                    }
+                }
+
+                return imgAttach;
             }
 
-            // Match <IMG> tags and any html cell tags arround
-            string pattern = @"(?<cellTagStart><(?:td|th)\b[^>]*>(?:(?!<\/(?:td|th)>)[\s\S])*?)?(?<imgTag><img\b[^>]*>)(?<cellTagEnd>(?:(?!<\/(?:td|th)>)[\s\S])*?<\/(?:td|th)>)?";
-
-            var pageTxtModified = Regex.Replace(mdFileContent, pattern, delegate (Match match)
+            var originalContent = mdFileContent;
+            var pageTxtModified = MarkdownImageRegex.Replace(originalContent, match =>
             {
-                string imageTag = match.ToString();
+                var sourceGroup = GetFirstSuccessfulGroup(match, "angle", "plain");
+                var imageAttachment = exportImage(sourceGroup.Value);
+                if (imageAttachment == null)
+                    return match.Value;
 
-                Group cellTagStart = match.Groups["cellTagStart"];
-                Group imgTag = match.Groups["imgTag"];
-                Group cellTagEnd = match.Groups["cellTagEnd"];
-
-                var imgNestedInHtmlTable = cellTagStart.Success || cellTagEnd.Success;
-
-                var newImg = processImgTag(imageTag, imgNestedInHtmlTable);
-
-                return $"{cellTagStart.Value}{newImg}{cellTagEnd.Value}";
+                var attachmentReference = GetAttachmentMdReference(imageAttachment);
+                return $"![{match.Groups["alt"].Value}]({FormatMarkdownImageDestination(attachmentReference)})";
             });
 
-
-            // Move attachments file into output resource folder and delete tmp file
-            // In case of duplicate files, suffix attachment file name
-            foreach (var attach in page.ImageAttachements)
+            var htmlContent = pageTxtModified;
+            pageTxtModified = HtmlImageTagRegex.Replace(htmlContent, match =>
             {
-                var attachFilePath = GetAttachmentFilePath(attach);
-                Directory.CreateDirectory(Path.GetDirectoryName(attachFilePath));
-                File.Copy(attach.ActualSourceFilePath, attachFilePath);
-                File.Delete(attach.ActualSourceFilePath);
+                var sourceMatch = HtmlImageSourceRegex.Match(match.Value);
+                if (!sourceMatch.Success)
+                {
+                    LogImageExportWarning(page, match.Value, "The HTML image tag has no readable src attribute.");
+                    allImagesExported = false;
+                    return match.Value;
+                }
+
+                var sourceGroup = GetFirstSuccessfulGroup(sourceMatch, "double", "single", "unquoted");
+                var imageAttachment = exportImage(sourceGroup.Value);
+                if (imageAttachment == null)
+                    return match.Value;
+
+                var attachmentReference = GetAttachmentMdReference(imageAttachment);
+                var keepHtml = !AppSettings.PostProcessingMdImgRef
+                    || IsInsideHtmlElement(htmlContent, match.Index, "table")
+                    || IsInsideHtmlElement(htmlContent, match.Index, "td")
+                    || IsInsideHtmlElement(htmlContent, match.Index, "th");
+
+                if (keepHtml)
+                {
+                    return match.Value
+                        .Remove(sourceGroup.Index, sourceGroup.Length)
+                        .Insert(sourceGroup.Index, WebUtility.HtmlEncode(attachmentReference));
+                }
+
+                var altMatch = HtmlImageAltRegex.Match(match.Value);
+                var alt = altMatch.Success
+                    ? WebUtility.HtmlDecode(GetFirstSuccessfulGroup(altMatch, "double", "single", "unquoted").Value)
+                    : Path.GetFileNameWithoutExtension(imageAttachment.FriendlyFileName);
+                return $"![{alt}]({FormatMarkdownImageDestination(attachmentReference)})";
+            });
+
+            foreach (var sourcePath in copiedSourcePaths)
+            {
+                File.Delete(sourcePath);
             }
 
+            mdFileContent = pageTxtModified;
+            return allImagesExported;
+        }
 
-            if (AppSettings.PostProcessingMdImgRef)
+        private static Group GetFirstSuccessfulGroup(Match match, params string[] groupNames)
+        {
+            foreach (var groupName in groupNames)
             {
-                mdFileContent = pageTxtModified;
+                if (match.Groups[groupName].Success)
+                    return match.Groups[groupName];
             }
+
+            throw new InvalidDataException("No matching image source group was found.");
+        }
+
+        private static bool IsExternalImageReference(string sourceReference)
+        {
+            var source = WebUtility.HtmlDecode(sourceReference).Trim();
+            return source.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || source.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || source.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || source.StartsWith(":/", StringComparison.Ordinal);
+        }
+
+        private static string ResolvePandocImagePath(Page page, string sourceReference)
+        {
+            var source = Uri.UnescapeDataString(WebUtility.HtmlDecode(sourceReference).Trim());
+            var pandocRoot = Path.GetFullPath(Path.Combine(GetTmpFolder(page), "pandoc"));
+
+            if (!Path.IsPathRooted(source)
+                && Uri.TryCreate(source, UriKind.Absolute, out var sourceUri)
+                && sourceUri.IsFile)
+            {
+                source = sourceUri.LocalPath;
+            }
+
+            var candidatePath = Path.IsPathRooted(source)
+                ? source
+                : Path.Combine(pandocRoot, source);
+            var resolvedPath = Path.GetFullPath(candidatePath);
+            var relativePath = Path.GetRelativePath(pandocRoot, resolvedPath);
+
+            if (Path.IsPathRooted(relativePath)
+                || relativePath.Equals("..", StringComparison.Ordinal)
+                || relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("The image path is outside the Pandoc extraction directory.");
+            }
+
+            return resolvedPath;
+        }
+
+        internal void CleanupFailedPageArtifacts(Page page)
+        {
+            TryDeleteExportArtifact(GetPageMdFilePath(page), page);
+
+            foreach (var attachment in page.Attachements)
+            {
+                TryDeleteExportArtifact(GetAttachmentFilePath(attachment), page);
+                CleanupExportPageAttachmentArtifacts(page, attachment);
+            }
+        }
+
+        protected virtual void CleanupExportPageAttachmentArtifacts(Page page, Attachement attachment)
+        {
+        }
+
+        protected static void TryDeleteExportArtifact(string filePath, Page page)
+        {
+            try
+            {
+                if (File.Exists(filePath))
+                    File.Delete(filePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning(
+                    ex,
+                    "Page '{PagePath}': unable to clean up failed export artifact '{ArtifactPath}'.",
+                    page.GetPageFileRelativePath(AppSettings.MdMaxFileLength),
+                    filePath);
+            }
+        }
+
+        private static bool IsInsideHtmlElement(string content, int index, string elementName)
+        {
+            var openTagIndex = content.LastIndexOf($"<{elementName}", index, StringComparison.OrdinalIgnoreCase);
+            var closeTagIndex = content.LastIndexOf($"</{elementName}", index, StringComparison.OrdinalIgnoreCase);
+            return openTagIndex > closeTagIndex;
+        }
+
+        private static string FormatMarkdownImageDestination(string attachmentReference)
+        {
+            return attachmentReference.IndexOfAny([' ', '(', ')']) >= 0
+                ? $"<{attachmentReference}>"
+                : attachmentReference;
+        }
+
+        private static void LogImageExportWarning(Page page, string sourceReference, string reason)
+        {
+            Log.Warning(
+                "Page '{PagePath}': image '{ImageReference}' was not exported. {Reason}",
+                page.GetPageFileRelativePath(AppSettings.MdMaxFileLength),
+                sourceReference,
+                reason);
         }
 
         /// <summary>

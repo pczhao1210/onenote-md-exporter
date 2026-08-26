@@ -32,4 +32,5 @@ One of the objectives of this tool it to offer the most simple and lossless solu
 
 1. Export your notebook as described in [Readme](/README.md) by choosing `Joplin Raw Directory` format
 2. Note the location of the export folder
-3. Launch Joplin, clic File > Import > "RAW - Joplin Export Directory" and select the export folder location
+3. Launch a current Joplin release, click File > Import > "RAW - Joplin Export Directory" and select the export folder location
+4. Wait for the import to finish before enabling synchronisation. For a replacement migration, use a new Joplin profile or an empty sync target so old resources cannot be mixed with the new import.

@@ -26,7 +26,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             var folderPath = matchs[0].Groups["path"].Value;
             var fileName = matchs[0].Groups["filename"].Value;
 
-            Assert.Equals("../_resources/", folderPath);
+            Assert.That(folderPath, Is.EqualTo("../_resources/"));
             Assert.That(File.Exists(Path.Combine("TestBloc", "Image", folderPath + fileName)));
         }
     }

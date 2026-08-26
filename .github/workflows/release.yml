@@ -1,0 +1,120 @@
+name: Build release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        default: v1.6-fix
+        type: string
+      prerelease:
+        description: Mark as a pre-release
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Prepare OneNote interop
+        shell: pwsh
+        run: |
+          $interopProject = Join-Path $env:RUNNER_TEMP 'onenote-interop'
+          dotnet new classlib --framework net10.0 --output $interopProject --no-restore
+          dotnet add "$interopProject\onenote-interop.csproj" package `
+            Interop.Microsoft.Office.Interop.OneNote --version 1.1.0.2
+
+          $interopDll = Join-Path $env:USERPROFILE `
+            '.nuget\packages\interop.microsoft.office.interop.onenote\1.1.0.2\lib\netstandard2.0\Interop.Microsoft.Office.Interop.OneNote.dll'
+          if (-not (Test-Path $interopDll)) {
+            throw "OneNote interop assembly was not restored at $interopDll"
+          }
+
+          $targetsPath = Join-Path $env:RUNNER_TEMP 'onenote-interop.targets'
+          @"
+          <Project>
+            <ItemGroup>
+              <COMReference Remove="@(COMReference)" />
+              <Reference Include="Microsoft.Office.Interop.OneNote">
+                <HintPath>$interopDll</HintPath>
+                <Private>true</Private>
+              </Reference>
+            </ItemGroup>
+          </Project>
+          "@ | Set-Content -Path $targetsPath -Encoding utf8
+
+          "INTEROP_TARGETS=$targetsPath" >> $env:GITHUB_ENV
+
+      - name: Publish application
+        shell: pwsh
+        run: |
+          $publishPath = Join-Path $env:RUNNER_TEMP 'publish'
+          dotnet publish 'src\OneNoteMdExporter\OneNoteMdExporter.csproj' `
+            --configuration Release `
+            --runtime win-x86 `
+            --self-contained true `
+            --output $publishPath `
+            --property:CustomAfterMicrosoftCommonTargets="$env:INTEROP_TARGETS"
+
+          $pandocPath = Join-Path $env:RUNNER_TEMP 'pandoc'
+          Expand-Archive `
+            'src\OneNoteMdExporter\pandoc\pandoc-3.8.3-windows-x86_64.zip' `
+            -DestinationPath $pandocPath
+          $pandocExe = Get-ChildItem $pandocPath -Recurse -Filter pandoc.exe |
+            Select-Object -First 1
+          if ($null -eq $pandocExe) {
+            throw 'pandoc.exe was not found in the bundled archive'
+          }
+
+          $publishPandocPath = Join-Path $publishPath 'pandoc'
+          New-Item -ItemType Directory -Force -Path $publishPandocPath | Out-Null
+          Copy-Item $pandocExe.FullName (Join-Path $publishPandocPath 'pandoc.exe')
+
+          $archiveName = "OneNoteMdExporter.${{ inputs.tag }}.zip"
+          $archivePath = Join-Path $env:RUNNER_TEMP $archiveName
+          Compress-Archive -Path "$publishPath\*" -DestinationPath $archivePath
+          "RELEASE_ARCHIVE=$archivePath" >> $env:GITHUB_ENV
+          "RELEASE_ARCHIVE_NAME=$archiveName" >> $env:GITHUB_ENV
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneNoteMdExporter-${{ inputs.tag }}
+          path: ${{ env.RELEASE_ARCHIVE }}
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $arguments = @(
+            'release', 'create', '${{ inputs.tag }}',
+            "$env:RELEASE_ARCHIVE",
+            '--target', "$env:GITHUB_SHA",
+            '--title', '${{ inputs.tag }}',
+            '--notes', 'OneNoteMdExporter 1.6 export reliability fixes. Built by GitHub Actions for Windows x86.'
+          )
+          if ('${{ inputs.prerelease }}' -eq 'true') {
+            $arguments += '--prerelease'
+          }
+          & gh @arguments

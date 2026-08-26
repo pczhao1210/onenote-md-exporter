@@ -22,9 +22,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: win-x86
+            architecture: x86
+          - runtime: win-x64
+            architecture: x64
+          - runtime: win-arm64
+            architecture: arm64
 
     steps:
       - name: Check out source
@@ -67,10 +78,11 @@ jobs:
       - name: Publish application
         shell: pwsh
         run: |
-          $publishPath = Join-Path $env:RUNNER_TEMP 'publish'
+          $runtime = '${{ matrix.runtime }}'
+          $publishPath = Join-Path $env:RUNNER_TEMP "publish-$runtime"
           dotnet publish 'src\OneNoteMdExporter\OneNoteMdExporter.csproj' `
             --configuration Release `
-            --runtime win-x86 `
+            --runtime $runtime `
             --self-contained true `
             --output $publishPath `
             --property:CustomAfterMicrosoftCommonTargets="$env:INTEROP_TARGETS"
@@ -89,32 +101,77 @@ jobs:
           New-Item -ItemType Directory -Force -Path $publishPandocPath | Out-Null
           Copy-Item $pandocExe.FullName (Join-Path $publishPandocPath 'pandoc.exe')
 
-          $archiveName = "OneNoteMdExporter.${{ inputs.tag }}.zip"
+          $archiveName = "OneNoteMdExporter.${{ inputs.tag }}.${{ matrix.architecture }}.zip"
           $archivePath = Join-Path $env:RUNNER_TEMP $archiveName
           Compress-Archive -Path "$publishPath\*" -DestinationPath $archivePath
           "RELEASE_ARCHIVE=$archivePath" >> $env:GITHUB_ENV
-          "RELEASE_ARCHIVE_NAME=$archiveName" >> $env:GITHUB_ENV
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OneNoteMdExporter-${{ inputs.tag }}
+          name: OneNoteMdExporter-${{ inputs.tag }}-${{ matrix.architecture }}
           path: ${{ env.RELEASE_ARCHIVE }}
           if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: OneNoteMdExporter-${{ inputs.tag }}-*
+          path: release-assets
+          merge-multiple: true
 
       - name: Create GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $arguments = @(
-            'release', 'create', '${{ inputs.tag }}',
-            "$env:RELEASE_ARCHIVE",
-            '--target', "$env:GITHUB_SHA",
-            '--title', '${{ inputs.tag }}',
-            '--notes', 'OneNoteMdExporter 1.6 export reliability fixes. Built by GitHub Actions for Windows x86.'
-          )
-          if ('${{ inputs.prerelease }}' -eq 'true') {
-            $arguments += '--prerelease'
+          $tag = '${{ inputs.tag }}'
+          & gh release view $tag --repo "$env:GITHUB_REPOSITORY" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $arguments = @(
+              'release', 'create', $tag,
+              '--repo', "$env:GITHUB_REPOSITORY",
+              '--target', "$env:GITHUB_SHA",
+              '--title', $tag,
+              '--notes', 'OneNoteMdExporter 1.6 export reliability fixes. Built by GitHub Actions for Windows x86, x64, and ARM64.'
+            )
+            if ('${{ inputs.prerelease }}' -eq 'true') {
+              $arguments += '--prerelease'
+            }
+            & gh @arguments
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to create release $tag"
+            }
           }
-          & gh @arguments
+
+          $archives = Get-ChildItem 'release-assets' -Filter '*.zip'
+          if ($archives.Count -ne 3) {
+            throw "Expected three release archives, found $($archives.Count)"
+          }
+          foreach ($archive in $archives) {
+            & gh release upload $tag $archive.FullName `
+              --repo "$env:GITHUB_REPOSITORY" `
+              --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to upload $($archive.Name)"
+            }
+          }
+
+          $legacyAssetName = "OneNoteMdExporter.$tag.zip"
+          $release = & gh release view $tag `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --json assets | ConvertFrom-Json
+          if ($release.assets.name -contains $legacyAssetName) {
+            & gh release delete-asset $tag $legacyAssetName `
+              --repo "$env:GITHUB_REPOSITORY" `
+              --yes
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to remove legacy asset $legacyAssetName"
+            }
+          }

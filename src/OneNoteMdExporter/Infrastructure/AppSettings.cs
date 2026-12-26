@@ -148,6 +148,10 @@ namespace alxnbl.OneNoteMdExporter.Infrastructure
         public static bool Debug { get; set; } = false;
         public static string CheckpointDirectory { get; set; }
         public static bool DeduplicateResources { get; set; }
+        public static bool PreserveSourceXml { get; set; }
+        public static bool PreserveSourceDocx { get; set; }
+        public static bool PreserveSourcePdf { get; set; }
+        public static bool AttachPdfFallback { get; set; } = true;
 
 
         public static void LoadAppSettings()

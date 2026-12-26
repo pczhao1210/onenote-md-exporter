@@ -20,7 +20,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         public void Register(Page page, string hyperlink)
         {
             var id = PageId(hyperlink);
-            if (id.Length > 0) pages.Add(id, page);
+            if (id.Length > 0)
+            {
+                if (!pages.TryAdd(id, page)) pages[id] = null;
+            }
             else Log.Warning("Cannot identify link target for {Title}", page.Title);
         }
 
@@ -43,21 +46,30 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
-        public string Convert(Page source, string markdown, Func<Page, Page, string, string> render)
+        public string Convert(Page source, string markdown, Func<Page, Page, string, string> render,
+            Func<Page, Page, string> htmlTarget)
         {
             if (AppSettings.OneNoteLinksHandling == OneNoteLinksHandlingEnum.KeepOriginal) return markdown;
-            return Regex.Replace(markdown, @"\[(?<text>(?:\\.|[^\]\\])*)\]\(<?(?<url>onenote:(?:[^()\r\n]|\([^()]*\))+?)>?\)", match =>
+
+            string Rewrite(Match match)
             {
                 var text = match.Groups["text"].Value;
                 if (AppSettings.OneNoteLinksHandling == OneNoteLinksHandlingEnum.Remove) return text;
-                if (pages.TryGetValue(PageId(match.Groups["url"].Value), out var target))
+                if (pages.TryGetValue(PageId(match.Groups["url"].Value), out var target) && target != null)
                 {
                     source.LinkedPages.Add(target);
+                    if (match.Value.StartsWith('<'))
+                        return $"<a href=\"{WebUtility.HtmlEncode(htmlTarget(source, target))}\">{text}</a>";
                     return render(source, target, text);
                 }
                 source.Warn($"Unresolved OneNote link: {text}. Original link retained.");
                 return match.Value;
-            }, RegexOptions.IgnoreCase);
+            }
+
+            markdown = Regex.Replace(markdown, @"<a\b[^>]*?\bhref\s*=\s*[""'](?<url>onenote:[^""']+)[""'][^>]*>(?<text>.*?)</a>",
+                Rewrite, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            return Regex.Replace(markdown, @"\[(?<text>(?:\\.|[^\]\\])*)\]\(<?(?<url>onenote:(?:[^()\r\n]|\([^()]*\))+?)>?\)",
+                Rewrite, RegexOptions.IgnoreCase);
         }
     }
 }

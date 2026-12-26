@@ -41,6 +41,8 @@ namespace alxnbl.OneNoteMdExporter.Models
         internal int ImageReferences { get; set; }
         internal int ExpectedFiles { get; set; }
         internal bool Resumed { get; set; }
+        internal string[] Tags { get; set; } = [];
+        internal int RecoveredImages { get; set; }
         internal void Warn(string message)
         {
             Issues.Add(message);

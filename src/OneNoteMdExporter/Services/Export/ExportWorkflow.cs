@@ -77,7 +77,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 }
             }
             result.PagesExpected = selected.Count;
-            if (sections.Count == 0 || (!string.IsNullOrEmpty(pageFilter) && selected.Count == 0))
+            if (selected.Count == 0)
             {
                 result.Issues.Add("No matching sections or pages. Check the supplied filters.");
                 return;
@@ -115,10 +115,19 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     }
                     foreach (var target in page.LinkedPages)
                         if (!File.Exists(GetPageMdFilePath(target))) page.Warn($"Broken link to {target.Title}");
-                    if (body.Contains(@"\<\<") && body.Contains(@"\>\>")) page.Warn("Unresolved attachment placeholder.");
+                    ConverterService.OutsideCode(body, text =>
+                    {
+                        if (text.Contains(@"\<\<") && text.Contains(@"\>\>")) page.Warn("Unresolved attachment placeholder.");
+                        return text;
+                    });
                 }
                 result.ImagesExpected += page.ExpectedImages;
                 result.ImagesReferenced += page.ImageReferences;
+                result.OriginalsRecovered += page.RecoveredImages;
+                result.PdfFallbacks += page.Attachements.Count(a => a.Type == AttachementType.Preview);
+                result.Pages.Add(new ExportedPage(page.Id, page.OneNoteId, page.Title, page.Author,
+                    Path.GetRelativePath(notebook.ExportFolder, path), page.CreationDate, page.LastModificationDate,
+                    page.Tags, page.Issues));
                 result.FilesExpected += page.ExpectedFiles;
                 result.FilesCopied += page.FileAttachements.Count;
                 result.InternalLinks += page.LinkedPages.Count;
@@ -128,10 +137,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 result.PagesOnError++;
                 result.Issues.AddRange(page.Issues.Select(issue => $"{page.OneNoteId} ({page.Title}): {issue}"));
             }
-            ValidateOutput(notebook, result);
+            FinalizeNotebook(notebook, result);
         }
 
-        internal virtual void ValidateOutput(Notebook notebook, NotebookExportResult result) { }
+        internal virtual void FinalizeNotebook(Notebook notebook, NotebookExportResult result) { }
         internal abstract void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages);
     }
 }

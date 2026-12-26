@@ -74,8 +74,30 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
-        internal override void ValidateOutput(Notebook notebook, NotebookExportResult result)
-            => JoplinRawValidator.Validate(notebook.ExportFolder, result);
+        internal override void FinalizeNotebook(Notebook notebook, NotebookExportResult result)
+        {
+            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var page in result.Pages)
+            {
+                if (page.Tags.Length == 0 || !File.Exists(Path.Combine(notebook.ExportFolder, page.Path))) continue;
+                var timestamps = $"created_time: {FormatJoplinDate(page.Created)}\nupdated_time: {FormatJoplinDate(page.Updated)}";
+                foreach (var tag in page.Tags)
+                {
+                    var title = SanitizeJoplinTitle(tag).Trim();
+                    if (!tags.TryGetValue(title, out var tagId))
+                    {
+                        tagId = Guid.NewGuid().ToString("N");
+                        tags.Add(title, tagId);
+                        File.WriteAllText(Path.Combine(notebook.ExportFolder, tagId + ".md"),
+                            $"{title}\n\nid: {tagId}\n{timestamps}\ntype_: 5");
+                    }
+                    var id = Guid.NewGuid().ToString("N");
+                    File.WriteAllText(Path.Combine(notebook.ExportFolder, id + ".md"),
+                        $"id: {id}\nnote_id: {page.Id}\ntag_id: {tagId}\n{timestamps}\ntype_: 6");
+                }
+            }
+            JoplinRawValidator.Validate(notebook.ExportFolder, result);
+        }
 
         /// <summary>
         /// Create the joplin md file of the notebook, section group or section
@@ -269,7 +291,6 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         }
 
 
-        protected override string GetPageWikilink(Page source, Page target, string linkText)
-            => $"[{linkText}](:/{target.Id})";
+        protected override string GetPageLinkTarget(Page source, Page target) => $":/{target.Id}";
     }
 }

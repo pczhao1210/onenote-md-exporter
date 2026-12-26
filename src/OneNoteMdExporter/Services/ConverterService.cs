@@ -2,19 +2,35 @@
 using alxnbl.OneNoteMdExporter.Models;
 using Serilog;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Text.RegularExpressions;
-using System.Web;
-using System.Linq;
 using System.Threading.Tasks;
 
 namespace alxnbl.OneNoteMdExporter.Services
 {
     public static class ConverterService
     {
+        private static readonly Lazy<string> Gfm = new(() =>
+            RunPandoc(null, AppContext.BaseDirectory, "--list-extensions=gfm").Contains("tex_math_gfm")
+                ? "gfm-tex_math_gfm+tex_math_dollars" : "gfm");
+
+        internal static string MarkdownFormat => AppSettings.PanDocMarkdownFormat == "gfm"
+            ? Gfm.Value : AppSettings.PanDocMarkdownFormat;
+
+        internal static string PandocPath()
+        {
+            var executable = OperatingSystem.IsWindows() ? "pandoc.exe" : "pandoc";
+            var bundled = Path.Combine(AppContext.BaseDirectory, "pandoc", executable);
+            if (File.Exists(bundled)) return bundled;
+            foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(directory)) continue;
+                var candidate = Path.Combine(directory.Trim('"'), executable);
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+            throw new FileNotFoundException($"Install {executable} in the application's pandoc folder or on PATH.");
+        }
 
         /// <summary>
         /// Convert DocX file into MD using PanDoc
@@ -29,23 +45,27 @@ namespace alxnbl.OneNoteMdExporter.Services
                 Directory.Delete(tmpDir, true);
             Directory.CreateDirectory(tmpDir);
 
-            var pandocPath = Path.Combine(AppContext.BaseDirectory, "pandoc", "pandoc.exe");
-            if (!File.Exists(pandocPath)) pandocPath = OperatingSystem.IsWindows() ? "pandoc.exe" : "pandoc";
-            var mdFilePath = Path.Combine(tmpDir, "page.md");
- 
+            RunPandoc(page, tmpDir, Path.GetFullPath(inputFilePath), $"--to={MarkdownFormat}",
+                "-o", "page.md", "--wrap=none", "--extract-media=.");
+            var markdown = File.ReadAllText(Path.Combine(tmpDir, "page.md"));
+            File.Delete(inputFilePath);
+            return markdown;
+        }
+
+        private static string RunPandoc(Page page, string tmpDir, params string[] arguments)
+        {
             var startInfo = new ProcessStartInfo
             {
-                FileName = pandocPath,
+                FileName = PandocPath(),
                 WorkingDirectory = tmpDir,
-                ArgumentList = { Path.GetFullPath(inputFilePath), $"--to={AppSettings.PanDocMarkdownFormat}",
-                    "-o", "page.md", "--wrap=none", "--extract-media=." },
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
 
-            Log.Debug($"{page.Id} : Start Pandoc");
+            foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+            Log.Debug("Starting Pandoc for {Id}", page?.Id ?? "format detection");
 
             try
             {
@@ -88,32 +108,21 @@ namespace alxnbl.OneNoteMdExporter.Services
                 var standardOutput = standardOutputTask.GetAwaiter().GetResult();
                 var standardError = standardErrorTask.GetAwaiter().GetResult();
 
-                if (exeProcess.ExitCode == 0)
+                if (exeProcess.ExitCode != 0)
                 {
-                    Log.Debug($"{page.Id} : Pandoc success");
-                    if (!string.IsNullOrWhiteSpace(standardError)) page.Warn($"Pandoc: {standardError.Trim()}");
-
-
-                    if (AppSettings.Debug)
-                        Log.Debug($"Pandoc output: {standardOutput}");
-
-                    File.Delete(inputFilePath);
-
-                    var mdFileContent = File.ReadAllText(mdFilePath);
-
-                    return mdFileContent;
+                    Log.Error("Pandoc error output: {Error}", standardError);
+                    throw new InvalidDataException($"Pandoc failed with exit code {exeProcess.ExitCode}.");
                 }
-                else
+                if (!string.IsNullOrWhiteSpace(standardError))
                 {
-                    Log.Error($"{page.Id} : Pandoc error");
-                    Log.Error("Pandoc error output: {0}", standardError);
-
-                    throw new Exception("Error during PanDoc execution");
+                    if (page != null) page.Warn($"Pandoc: {standardError.Trim()}");
+                    else Log.Warning("Pandoc: {Warning}", standardError.Trim());
                 }
+                return standardOutput;
             }
-            catch (System.ComponentModel.Win32Exception)
+            catch (System.ComponentModel.Win32Exception ex)
             {
-                throw new Exception(@"pandoc.exe not found in \pandoc\ subfolder. Have you unzip the pandoc archive ?");
+                throw new IOException($"Cannot execute Pandoc: {ex.Message}", ex);
             }
         }
 
@@ -176,7 +185,9 @@ namespace alxnbl.OneNoteMdExporter.Services
 
         private static string InsertMdTodoMarks(string mdFileContent)
         {
-            return mdFileContent.Replace("«☐»", "- [ ] ").Replace("«☑»", "- [x] ");
+            return Regex.Replace(mdFileContent, @"(?m)^([ \t]*(?:>[ \t]*)*)(?:[-+*][ \t]+)?«([☐☑])»[ \t]*",
+                m => m.Groups[1].Value + (m.Groups[2].Value == "☑" ? "- [x] " : "- [ ] "))
+                .Replace("«☐»", "☐").Replace("«☑»", "☑");
            
         }
 

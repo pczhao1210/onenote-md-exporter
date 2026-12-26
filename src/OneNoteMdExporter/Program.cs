@@ -1,6 +1,7 @@
 ﻿using alxnbl.OneNoteMdExporter.Helpers;
 using alxnbl.OneNoteMdExporter.Infrastructure;
 using alxnbl.OneNoteMdExporter.Models;
+using alxnbl.OneNoteMdExporter.Services;
 using CommandLine;
 using Serilog;
 using System;
@@ -89,9 +90,15 @@ namespace alxnbl.OneNoteMdExporter
             AppSettings.LoadAppSettings();
             AppSettings.Debug = opts.Debug;
             AppSettings.CheckpointDirectory = opts.CheckpointDirectory;
-
-            Log.Debug("Debug mode: {DebugMode}", AppSettings.Debug);
             InitLogger();
+            if (!string.IsNullOrEmpty(opts.ExportFormat) && ExportFormatSelectionForm(opts.ExportFormat) == ExportFormat.Undefined)
+                return 1;
+            Log.Information("Pandoc: {Path}", ConverterService.PandocPath());
+            if (OperatingSystem.IsWindows() && Type.GetTypeFromProgID("Word.Application") == null)
+            {
+                Log.Error("Word desktop is not registered. Install Word before exporting.");
+                return 1;
+            }
 
             try
             {
@@ -155,6 +162,7 @@ namespace alxnbl.OneNoteMdExporter
 
             foreach (Notebook notebook in notebookToProcess)
             {
+                if (OneNoteApp.Instance == null) OneNoteApp.RenewInstance();
                 Log.Information("\n***************************************");
                 Log.Information(Localizer.GetString("StartExportingNotebook"), notebook.Title);
                 Log.Information("***************************************");
@@ -206,7 +214,13 @@ namespace alxnbl.OneNoteMdExporter
             if (!opts.NoInput)
             {
                 if (notebookToProcess.Count == 1)
-                    Process.Start("explorer.exe", Path.GetFullPath(notebookToProcess.First().ExportFolder) + Path.DirectorySeparatorChar);
+                {
+                    var book = notebookToProcess[0];
+                    Process.Start(new ProcessStartInfo("explorer.exe")
+                    {
+                        ArgumentList = { status == 0 ? book.ExportFolder : book.SessionFolder }
+                    });
+                }
 
                 Log.Information(Localizer.GetString("EndOfExport"));
                 Console.ReadLine();

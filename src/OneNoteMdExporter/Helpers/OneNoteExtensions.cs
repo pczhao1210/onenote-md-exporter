@@ -27,7 +27,9 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                     CreationDate = element.GetDate("lastModifiedTime"),
                     LastModificationDate = element.GetDate("lastModifiedTime")
                 };
-            }).Where(element => !element.Title.StartsWith(TemporaryNotebook.Title, StringComparison.Ordinal)).ToList();
+            }).Where(element => element.Title != TemporaryNotebook.Title &&
+                !(element.Title.StartsWith(TemporaryNotebook.Title, StringComparison.Ordinal) &&
+                  Guid.TryParseExact(element.Title[TemporaryNotebook.Title.Length..], "N", out _))).ToList();
         }
 
         public static DateTime GetDate(this XElement element, string attributeName)
@@ -98,7 +100,8 @@ namespace alxnbl.OneNoteMdExporter.Helpers
         {
             List<XElement> xmlChildSections =
                 xmlNode.Elements()
-                    .Where(e => e.Attribute("isRecycleBin") == null && e.Attribute("isDeletedPages") == null)
+                    .Where(e => e.Name.LocalName is "Section" or "SectionGroup")
+                    .Where(e => (bool?)e.Attribute("isRecycleBin") != true && (bool?)e.Attribute("isDeletedPages") != true)
                     .ToList();
 
             foreach (XElement xmlChildSection in xmlChildSections)
@@ -132,7 +135,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             var ns = xmlSection.Name.Namespace;
 
             var xmlPages = xmlSection.Descendants(ns + "Page")
-                .Where(e => e.Attribute("isRecycleBin") == null && e.Attribute("isDeletedPages") == null);
+                .Where(e => (bool?)e.Attribute("isRecycleBin") != true && (bool?)e.Attribute("isDeletedPages") != true);
 
             var childPages = xmlPages.Select(xmlP => xmlP.GetPage(section)).ToList();
 

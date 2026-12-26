@@ -112,12 +112,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
         protected override string FinalizePageMdPostProcessing(Page page, string md)
         {
-            var res = md;
-
-            if (AppSettings.AddFrontMatterHeader)
-                res = AddFrontMatterHeader(page, md);
-
-            return res;
+            // Vault readers may not resolve relative URLs embedded in raw HTML tables.
+            if (!portable && md.Contains("<table", StringComparison.OrdinalIgnoreCase))
+            {
+                var tableLinks = page.ImageAttachements.Select(GetAttachmentMdReference)
+                    .Distinct().Where(path => md.Contains($"src=\"{path}\""))
+                    .Select((path, index) => $"[Table image {index + 1}]({path})").ToList();
+                if (tableLinks.Count != 0) md += "\n\n" + string.Join(" · ", tableLinks) + "\n";
+            }
+            return AppSettings.AddFrontMatterHeader ? AddFrontMatterHeader(page, md) : md;
         }
 
         protected override string GetPageWikilink(Page source, Page target, string linkText)
@@ -131,9 +134,11 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     $"[[{normalizedPath}]]" :
                     $"[[{normalizedPath}|{linkText}]]";
             }
-            var path = Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(source)), GetPageMdFilePath(target));
-            return $"[{linkText}]({EncodePath(path)})";
+            return base.GetPageWikilink(source, target, linkText);
         }
+
+        protected override string GetPageLinkTarget(Page source, Page target)
+            => EncodePath(Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(source)), GetPageMdFilePath(target)));
 
         private static string EncodePath(string path)
             => string.Join("/", path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
@@ -143,6 +148,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var headerModel = new FrontMatterHeader
             {
                 Title = page.Title,
+                Author = page.Author,
+                Tags = page.Tags,
                 Created = page.CreationDate,
                 Updated = page.LastModificationDate
             };
@@ -155,6 +162,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private class FrontMatterHeader
         {
             public string Title { get; set; }
+            public string Author { get; set; }
+            public string[] Tags { get; set; }
             public DateTime Updated { get; set; }
             public DateTime Created { get; set; }
         }

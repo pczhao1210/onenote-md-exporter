@@ -18,7 +18,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         public PageCheckpoint(Page page, string xml, bool html)
         {
             directory = Path.Combine(page.GetNotebook().TempFolder, "pandoc");
-            var settings = $"{typeof(PageCheckpoint).Module.ModuleVersionId}:{AppSettings.PanDocMarkdownFormat}:" +
+            var settings = $"{typeof(PageCheckpoint).Module.ModuleVersionId}:{ConverterService.MarkdownFormat}:" +
                 $"{AppSettings.DisablePageXmlPreProcessing}:{AppSettings.IndentingStyle}:{html}:{page.OneNoteId}:";
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             hash.AppendData(Encoding.UTF8.GetBytes(settings));

@@ -11,7 +11,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
 
         public static string SafeName(this string title, int limit, string fallback)
         {
-            var name = title.RemoveInvalidFileNameChars().Trim().TrimEnd('.').Left(limit).TrimEnd(' ', '.');
+            var name = title.RemoveInvalidFileNameChars().Trim().Trim(' ', '.').Left(limit).TrimEnd(' ', '.');
             if (name.Length == 0) return fallback;
             if (Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", RegexOptions.IgnoreCase))
                 name = ("_" + name).Left(limit);

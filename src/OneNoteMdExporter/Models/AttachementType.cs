@@ -3,6 +3,7 @@
     public enum AttachementType
     {
         Image = 1,
-        File = 2
+        File = 2,
+        Preview = 3
     }
 }

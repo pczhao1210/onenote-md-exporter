@@ -15,28 +15,34 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var parents = new Dictionary<string, string>();
             var links = new HashSet<string>();
             var resources = new HashSet<string>();
+            var noteTags = new List<(string Note, string Tag)>();
             foreach (var path in Directory.EnumerateFiles(root, "*.md"))
             {
                 var id = Path.GetFileNameWithoutExtension(path);
                 var text = File.ReadAllText(path).ReplaceLineEndings("\n");
                 var boundary = text.LastIndexOf("\n\n", StringComparison.Ordinal);
                 var fields = new Dictionary<string, string>();
-                if (boundary >= 0)
+                var footer = boundary < 0 ? text : text[(boundary + 2)..];
+                foreach (var line in footer.Split('\n'))
                 {
-                    foreach (var line in text[(boundary + 2)..].Split('\n'))
-                    {
-                        var colon = line.IndexOf(':');
-                        if (colon <= 0 || !fields.TryAdd(line[..colon], line[(colon + 1)..].Trim()))
-                            result.Issues.Add($"Malformed RAW field in {id}.");
-                    }
+                    var colon = line.IndexOf(':');
+                    if (colon <= 0 || !fields.TryAdd(line[..colon], line[(colon + 1)..].Trim()))
+                        result.Issues.Add($"Malformed RAW field in {id}.");
                 }
                 if (!Regex.IsMatch(id, "^[a-f0-9]{32}$") || fields.GetValueOrDefault("id") != id
-                    || !fields.TryGetValue("type_", out var type) || type is not ("1" or "2" or "4"))
+                    || !fields.TryGetValue("type_", out var type) || type is not ("1" or "2" or "4" or "5" or "6")
+                    || (boundary < 0 && type != "6"))
                 {
                     result.Issues.Add($"Invalid Joplin RAW item: {Path.GetFileName(path)}");
                     continue;
                 }
                 items.Add(id, type);
+                if (type == "5") continue;
+                if (type == "6")
+                {
+                    noteTags.Add((fields.GetValueOrDefault("note_id", ""), fields.GetValueOrDefault("tag_id", "")));
+                    continue;
+                }
                 if (type == "4")
                 {
                     var ext = fields.GetValueOrDefault("file_extension");
@@ -64,6 +70,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     result.Issues.Add($"Invalid RAW parent {parent} for {id}.");
             foreach (var id in links)
                 if (items.GetValueOrDefault(id) is not ("1" or "4")) result.Issues.Add($"Unresolved RAW link: {id}");
+            foreach (var (note, tag) in noteTags)
+                if (items.GetValueOrDefault(note) != "1" || items.GetValueOrDefault(tag) != "5")
+                    result.Issues.Add($"Invalid RAW tag association: {note} / {tag}");
             foreach (var (id, type) in items)
                 if (type == "4" && !links.Contains(id)) result.Issues.Add($"Unreferenced RAW resource: {id}");
             foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "resources")))

@@ -18,9 +18,9 @@ One of the objectives of this tool it to offer the most simple and lossless solu
 | Page Footer | ✅ No footer | 🟠 "Created by OneNote" |
 | Mark (\<mark\>)  | 🔴 | 🔴 |
 | Drawing | 🟠 Flattened as image | 🟠 Flattened as image |
-| Handwriting  | 🔴 Lost | 🟠 Flattened as image |
-| Text tags (task, star...)  | 🔴 Lost | ✅ Image |
-| Formula  | ? | ? |
+| Handwriting  | PDF fallback for detected ink | 🟠 Flattened as image |
+| Text tags (task, star...)  | Native tags and supported task markers | ✅ Image |
+| Formula  | Dollar-delimited LaTeX for recognized Word equations | ? |
 | Revision history | 🔴 Lost | 🔴 Lost |
 | Password protected sections | 🔴 Lost | 🔴 Lost |
 | Notebook internal link | Joplin IDs for exported pages; unresolved links reported | 🔴 onenote:// url |

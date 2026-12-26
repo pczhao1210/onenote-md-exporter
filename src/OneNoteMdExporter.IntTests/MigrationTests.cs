@@ -4,9 +4,12 @@ using alxnbl.OneNoteMdExporter.Services.Export;
 using Microsoft.Office.Interop.OneNote;
 using NUnit.Framework;
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Xml.Linq;
 
 namespace alxnbl.OneNoteMdExporter.IntTests
@@ -75,6 +78,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                 var body = File.ReadAllText(path);
                 foreach (var file in files)
                     Assert.That(body, Does.Contain(Path.GetRelativePath(Path.GetDirectoryName(path), file).Replace('\\', '/')));
+                if (format == ExportFormat.Markdown)
+                    Assert.That(body, Does.Contain("[Table image 1]("));
             }
             var missing = service.ExportNotebook(book, "Section", "nonexistent");
             Assert.That(missing.Complete, Is.False);
@@ -134,6 +139,108 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void InkAndTags_KeepSourceFilesOutsideRawAndLinkTheVisualCopy()
+        {
+            AppSettings.PreserveSourceXml = true;
+            AppSettings.PreserveSourcePdf = true;
+            AppSettings.PreserveSourceDocx = true;
+            office.ExtraXml = "<InkDrawing/><TagDef index='1' name='Review'/><OE><Tag index='1'/></OE>";
+            var book = new Notebook { Title = "Ink", OneNoteId = "book" };
+            var result = new JoplinExportService().ExportNotebook(book);
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            Assert.That(result.PdfFallbacks, Is.EqualTo(1));
+            var exported = result.Pages.Single();
+            var sources = Path.Combine(book.SessionFolder, "sources");
+            Assert.That(File.ReadAllText(Path.Combine(sources, exported.Id + ".xml")), Does.Contain("InkDrawing"));
+            Assert.That(File.Exists(Path.Combine(sources, exported.Id + ".docx")), Is.True);
+            var pdf = Directory.GetFiles(Path.Combine(book.ExportFolder, "resources"), "*.pdf").Single();
+            Assert.That(File.ReadAllBytes(pdf), Is.EqualTo(File.ReadAllBytes(Path.Combine(sources, exported.Id + ".pdf"))));
+            var body = File.ReadAllText(Path.Combine(book.ExportFolder, exported.Path));
+            Assert.That(body, Does.Contain("[OneNote page (PDF)](:/" + Path.GetFileNameWithoutExtension(pdf) + ")"));
+            Assert.That(exported.Tags, Is.EqualTo(new[] { "Review" }));
+            Assert.That(Directory.GetFiles(book.ExportFolder, "*.md").Select(File.ReadAllText).Count(s => s.EndsWith("type_: 6")), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Obsidian_UsesPortableMathAndPreservesImageAndFileTargets()
+        {
+            office.AddLinkedContent = true;
+            office.ExtraXml = "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            var book = new Notebook { Title = "Vault", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            var body = File.ReadAllText(Path.Combine(book.ExportFolder, result.Pages.Single().Path));
+            Assert.That(body, Does.Contain("$x^{2}$").And.Contain("[[Vault/Group/Section/Long text|Return]]")
+                .And.Contain(@"[file\[1\].txt]("));
+            Assert.That(result.FilesCopied, Is.EqualTo(1));
+            Assert.That(result.ImagesReferenced, Is.EqualTo(10));
+        }
+
+        [Test]
+        public void ConversionFailure_StillExportsOriginalTextMediaAndPdf()
+        {
+            office.FailWord = true;
+            office.ExtraXml = "<Outline><OE><T><![CDATA[Important <b>text</b>]]></T></OE></Outline>" +
+                "<MediaFile fileName='recording.mp3'><Data>AQID</Data></MediaFile>";
+            var book = new Notebook { Title = "Fallback", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            Assert.That(result.Complete, Is.False);
+            Assert.That(result.PagesWritten, Is.EqualTo(1), string.Join("\n", result.Issues) + result.NoteBookExportErrorMessage);
+            Assert.That(result.FilesCopied, Is.EqualTo(1));
+            Assert.That(result.PdfFallbacks, Is.EqualTo(1));
+            var body = File.ReadAllText(Path.Combine(book.ExportFolder, result.Pages.Single().Path));
+            Assert.That(body, Does.Contain("Important text").And.Contain("[recording.mp3](").And.Contain("[OneNote page (PDF)]("));
+        }
+
+        [Test, Category("JoplinCli")]
+        public void JoplinCli_RoundTripPreservesImageBytesAndTags()
+        {
+            var cli = Environment.GetEnvironmentVariable("JOPLIN_CLI");
+            if (string.IsNullOrEmpty(cli)) Assert.Ignore("Set JOPLIN_CLI to the Joplin terminal executable to test RAW import.");
+            office.AddLinkedContent = true;
+            office.ExtraXml = "<TagDef index='1' name='Review'/><OE><Tag index='1'/></OE>" +
+                "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            var book = new Notebook { Title = "RoundTrip", OneNoteId = "book" };
+            var result = new JoplinExportService().ExportNotebook(book);
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            void Run(string action, string path)
+            {
+                var info = new ProcessStartInfo(cli)
+                {
+                    UseShellExecute = false,
+                    ArgumentList = { "--profile", Path.Combine(root, "profile"), action, path, "--format", "raw" }
+                };
+                if (action == "import") info.ArgumentList.Add("--force");
+                info.Environment["HOME"] = root;
+                info.Environment["XDG_CONFIG_HOME"] = root;
+                using var process = Process.Start(info);
+                if (!process.WaitForExit(60000))
+                {
+                    process.Kill(true);
+                    process.WaitForExit();
+                    Assert.Fail("Joplin CLI timed out.");
+                }
+                Assert.That(process.ExitCode, Is.Zero);
+            }
+            Run("import", book.ExportFolder);
+            var roundTrip = Path.Combine(root, "roundtrip");
+            Run("export", roundTrip);
+            var items = Directory.GetFiles(roundTrip, "*.md").Select(File.ReadAllText).ToList();
+            var note = items.Single(item => item.StartsWith("Long text\n"));
+            var remappedId = note.Split('\n').Last(line => line.StartsWith("id: "))[4..];
+            Assert.That(note, Does.Contain($"[Return](:/{remappedId})"));
+            Assert.That(note, Does.Contain("$x^{2}$"));
+            Assert.That(items.Any(item => item.StartsWith("RoundTrip\n") && item.EndsWith("type_: 2")), Is.True);
+            Assert.That(items.Any(item => item.EndsWith("type_: 6") && item.Contains($"note_id: {remappedId}")), Is.True);
+            var images = Directory.GetFiles(Path.Combine(roundTrip, "resources"));
+            Assert.That(images, Has.Length.EqualTo(11));
+            foreach (var image in images)
+                Assert.That(note, Does.Contain(":/" + Path.GetFileNameWithoutExtension(image)));
+            static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+            Assert.That(images.Select(Hash), Is.EquivalentTo(Directory.GetFiles(Path.Combine(book.ExportFolder, "resources")).Select(Hash)));
+        }
+
+        [Test]
         public void LargeSection_PlansDistinctPathsForTruncatedAndRepeatedTitles()
         {
             var book = new Notebook { Title = "Book", ExportFolder = root };
@@ -157,6 +264,36 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             public int PageCount { get; set; } = 1;
             public int Publications { get; private set; }
             public int ContentRevision { get; set; }
+            public string ExtraXml { get; set; } = "";
+            public bool FailWord { get; set; }
+            public bool AddLinkedContent { get; set; }
+
+            private static void AddLinksAndMath(string path)
+            {
+                using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
+                void Edit(string name, Action<XElement> edit)
+                {
+                    using var stream = zip.GetEntry(name).Open();
+                    var xml = XElement.Load(stream);
+                    edit(xml);
+                    stream.SetLength(0);
+                    stream.Position = 0;
+                    xml.Save(stream);
+                }
+                const string schema = "http://schemas.openxmlformats.org/";
+                XNamespace w = schema + "wordprocessingml/2006/main";
+                XNamespace m = schema + "officeDocument/2006/math";
+                XNamespace r = schema + "officeDocument/2006/relationships";
+                XElement Run(XNamespace ns, string text) => new XElement(ns + "r", new XElement(ns + "t", text));
+                Edit("word/document.xml", doc => doc.Element(w + "body").AddFirst(
+                    new XElement(w + "p", Run(w, "<<file[1].txt>>")),
+                    new XElement(w + "p", new XElement(w + "hyperlink", new XAttribute(r + "id", "reviewLink"), Run(w, "Return"))),
+                    new XElement(w + "p", new XElement(m + "oMath", new XElement(m + "sSup",
+                        new XElement(m + "e", Run(m, "x")), new XElement(m + "sup", Run(m, "2")))))));
+                Edit("word/_rels/document.xml.rels", doc => doc.Add(new XElement(doc.Name.Namespace + "Relationship",
+                    new XAttribute("Id", "reviewLink"), new XAttribute("Type", r.NamespaceName + "/hyperlink"),
+                    new XAttribute("TargetMode", "External"), new XAttribute("Target", "onenote:#Long&page-id=%7Bp1%7D"))));
+            }
 
             protected override object Invoke(MethodInfo method, object[] args)
             {
@@ -174,11 +311,19 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         break;
                     case "GetPageContent":
                         args[1] = new XElement("Page", new XAttribute("revision", ContentRevision),
+                            XElement.Parse("<Extra>" + ExtraXml + "</Extra>"),
                             Enumerable.Range(0, 10).Select(_ => new XElement("Image"))).ToString();
                         break;
                     case "Publish":
                         Publications++;
-                        File.Copy(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"), (string)args[1]);
+                        if ((PublishFormat)args[2] == PublishFormat.pfPDF)
+                            File.WriteAllText((string)args[1], "%PDF-1.7\n%%EOF");
+                        else if (FailWord) throw new IOException("Word unavailable");
+                        else
+                        {
+                            File.Copy(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"), (string)args[1]);
+                            if (AddLinkedContent) AddLinksAndMath((string)args[1]);
+                        }
                         break;
                     default:
                         throw new NotSupportedException(method.Name);

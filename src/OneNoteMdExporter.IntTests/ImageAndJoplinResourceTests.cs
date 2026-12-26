@@ -125,10 +125,34 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         {
             var translator = new OneNoteLinkTranslatorService();
             translator.Register(page, "onenote:#test&page-id={ABC}");
-            var converted = translator.Convert(page, "[A](onenote:#x&page-id=%7Babc%7D) [B](onenote:#y)",
-                (_, target, _) => target.Title);
-            Assert.That(converted, Is.EqualTo("Page [B](onenote:#y)"));
+            var converted = translator.Convert(page, "[A](onenote:#x&page-id=%7Babc%7D) [B](onenote:#y) <a href='onenote:#x&amp;page-id={abc}'>C</a>",
+                (_, target, _) => target.Title, (_, target) => target.Title + ".md");
+            Assert.That(converted, Is.EqualTo("Page [B](onenote:#y) <a href=\"Page.md\">C</a>"));
             Assert.That(page.Issues, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void MixedTableAndCode_RewritesRealReferencesOnly()
+        {
+            var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
+            File.WriteAllText(Path.Combine(media.FullName, "vector.svg"), "<svg/>");
+            var body = "```md\n![sample](media/mock.png)\n```\n" +
+                "<table><tr><td><img src = 'media/vector.svg' />&lt;&lt;audio.wav&gt;&gt;</td></tr></table>";
+            var service = new JoplinExportService();
+            Assert.That(service.ExtractImagesToResourceFolder(page, ref body), Is.True);
+            var image = page.ImageAttachements.Single();
+            var audio = new Attachement(page) { OneNotePreferredFileName = "audio.wav" };
+            ExportServiceBase.InsertPageMdAttachmentReference(ref body, audio, a => ":/" + a.Id);
+            Assert.That(body, Does.Contain("![sample](media/mock.png)")
+                .And.Contain($"src=\":/{image.Id}\"").And.Contain($"<a href=\":/{audio.Id}\">audio.wav</a>"));
+        }
+
+        [Test]
+        public void TodoMarkers_AvoidDuplicateListsAndProtectCode()
+        {
+            var body = "- «☑» done\n«☐» pending\n`«☐»`";
+            ConverterService.PageMdPostConversion(ref body, "Title");
+            Assert.That(body, Is.EqualTo("- [x] done\n- [ ] pending\n`«☐»`"));
         }
 
         [Test]
@@ -306,7 +330,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             protected override void WritePageMdFile(Page value, string pageMd) { }
             protected override void FinalizeExportPageAttachments(Page value, Attachement attachment) { }
             protected override string FinalizePageMdPostProcessing(Page value, string md) => md;
-            protected override string GetPageWikilink(Page source, Page target, string linkText) => linkText;
+            protected override string GetPageLinkTarget(Page source, Page target) => target.Title;
             internal override void PrepareStructure(Notebook notebook, System.Collections.Generic.List<Section> sections, System.Collections.Generic.List<Page> pages) { }
 
             protected override void CleanupExportPageAttachmentArtifacts(Page value, Attachement attachment)

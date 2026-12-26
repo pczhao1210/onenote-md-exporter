@@ -26,6 +26,9 @@ namespace alxnbl.OneNoteMdExporter.Models
         public int PagesWritten { get; set; }
         public int ImagesExpected { get; set; }
         public int ImagesReferenced { get; set; }
+        public int OriginalsRecovered { get; set; }
+        public int PdfFallbacks { get; set; }
+        public List<ExportedPage> Pages { get; } = [];
         public int FilesExpected { get; set; }
         public int FilesCopied { get; set; }
         public int InternalLinks { get; set; }
@@ -35,4 +38,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         public bool Complete => NoteBookExportErrorCode == null && Issues.Count == 0
             && PagesOnError == 0 && PagesWritten == PagesExpected;
     }
+
+    public record ExportedPage(string Id, string OneNoteId, string Title, string Author, string Path,
+        DateTime Created, DateTime Updated, string[] Tags, List<string> Issues);
 }

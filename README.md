@@ -35,6 +35,8 @@ Every run creates a unique session. Import **only `output/`**. Check `export-sum
 discards the note. When image conversion fails or fewer references are found than OneNote images,
 available originals are appended separately rather than guessed into the wrong positions.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
+The `Pages` list in the report maps original OneNote IDs and titles to exported paths and
+source backup IDs. A successful report is not a substitute for opening the imported notes.
 
 For automation, use `--no-input -n "Notebook" -f 1` (or `--all-notebooks` instead of `-n`).
 Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failure,
@@ -53,6 +55,14 @@ use a private local directory, not an import or sync folder, and remove it when 
 `DeduplicateResources` (off by default) shares byte-identical images within the same resource
 directory and file type. Attached files must also have identical names. See `ResumedPages` and
 `ReusedResources` in the report.
+
+### Content preservation
+
+- With the default GFM converter, Word equations become `$...$` / `$$...$$` LaTeX where Pandoc recognizes them. Rendering depends on the reader.
+- Used OneNote tags are recorded in Markdown properties and as native Joplin tags. Text tasks become checkboxes.
+- Images in HTML tables keep HTML `src` links. The Obsidian profile also appends clickable Markdown links to those resources because vault readers may not resolve local HTML images. Attachments with no matching inline placeholder are appended and reported. A failed Word/Pandoc conversion attempts to retain text, original images and files, and still reports an incomplete page.
+- `AttachPdfFallback` (default `true`) asks OneNote to publish the original page as a PDF for detected ink, failed media or incomplete conversion. This is a visual copy, not handwriting recognition.
+- `PreserveSourceXml`, `PreserveSourceDocx` and `PreserveSourcePdf` (default `false`) save original page exports under `sources/` next to `output/`. These files are not imported automatically. They may contain private metadata, local paths and personal content. Allow extra disk space and do not share the session directory.
 
 # Export formats supported
 
@@ -124,10 +134,10 @@ ___
 | Folded paragraphs | ✅ |
 | Font color| ✅ as HTML* |
 | Background color  | ✅ as HTML*  |
-| Text tags (task, star...)  | ✅ Converted into emoticons |
-| Drawing | 🟠 Flattened as image | 
+| Text tags (task, star...)  | ✅ Metadata, task markers and supported symbols |
+| Drawing | 🟠 Image or visual PDF fallback |
 | Password protected section | 🟠 Lost unless unlocked before export |
-| Handwriting  | 🔴 Lost |
+| Handwriting  | 🟠 PDF fallback for detected ink; inspect the exported PDF |
 
 \* Support of the feature requires a mardown editor that supports HTML (like Joplin and Obsidian)
 
@@ -179,6 +189,7 @@ Pandoc is released under the following licence terms, full licence details can b
 * Extract `pandoc.exe` from `pandoc-<Version>-windows-x86_64.zip` from `/src/OneNoteMdExporter/pandoc/` folder
 * Run `dotnet build src/OneNoteMdExporter.sln`. The .NET SDK uses the packaged OneNote interop assembly.
 * Run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"` with Pandoc on PATH, without Office. Raster decoding tests require Windows.
+* To test the actual RAW importer, set `JOPLIN_CLI` to the absolute path of a Joplin terminal executable. The optional `JoplinCli` test uses a disposable profile and compares resource checksums, remapped links and tags after import and re-export.
 
 # Contribute
 

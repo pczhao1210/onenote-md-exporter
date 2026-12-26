@@ -164,6 +164,16 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(content, Is.EqualTo(expected));
         }
 
+        [TestCase("\n")]
+        [TestCase("\r\n")]
+        public void PostProcessing_LimitsBlankLinesWithoutChangingLineEndings(string newline)
+        {
+            var code = "```\na\n\n\nb\n```".ReplaceLineEndings(newline);
+            var content = "Intro\n\n\n\n".ReplaceLineEndings(newline) + code;
+            ConverterService.PageMdPostConversion(ref content, "Title");
+            Assert.That(content, Is.EqualTo("Intro" + newline + newline + code));
+        }
+
         [Test]
         public void ExtractImagesToResourceFolder_LeavesMissingReferenceAndReportsFailure()
         {

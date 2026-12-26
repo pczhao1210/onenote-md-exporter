@@ -214,13 +214,7 @@ namespace alxnbl.OneNoteMdExporter.Services
         }
 
         private static string MaxTwoLineBreaksInARow(string pageTxt)
-        {
-            // Max 2 consecutive linebreaks
-            var pageTxtModified = Regex.Replace(pageTxt, @"((\n[ \t]*\n+)|(\r[ \t]*\r+)|(\r\n[ \t]*(\r\n)+))",
-                Environment.NewLine + Environment.NewLine, RegexOptions.Multiline);
-
-            return pageTxtModified;
-        }
+            => Regex.Replace(pageTxt, @"(\r\n|\n|\r)[ \t]*\1+", "$1$1");
 
         private static string RemoveQuotationBlocks(string pageTxt)
         {

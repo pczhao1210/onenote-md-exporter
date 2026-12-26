@@ -425,8 +425,10 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "export-summary.json")), Does.Contain("fewer media"));
         }
 
-        [Test]
-        public void Retry_MovesResourcesThatOnlyReplacedNotesUsedIntoItsBackup()
+        [TestCase("![still used]({0}/a{1} \"title\")")]
+        [TestCase("![still used]({0}/%61{1} \"title\")")]
+        [TestCase("<img src=\"{0}/&#x61;{1}\">")]
+        public void Retry_MovesResourcesThatOnlyReplacedNotesUsedIntoItsBackup(string survivingLink)
         {
             office.PageCount = 2;
             office.BrokenPage = "p2";
@@ -447,9 +449,10 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             }
             var duplicate = Add(".jpg");
             var pdf = Add(".pdf");
-            var shared = Add(".png");
+            const string shared = "abcdef0123456789abcdef0123456789.png";
+            File.Copy(kept[0], Path.Combine(resources, shared));
             File.AppendAllText(flagged, $"\n![](<{link}/{duplicate}>)\n![]({link}/{shared})\n");
-            File.AppendAllText(healthy, $"\n![still used]({link}/{shared} \"title\")\n");
+            File.AppendAllText(healthy, "\n" + string.Format(survivingLink, link, shared[1..]) + "\n");
             var earlier = Path.Combine(session, $"retry-{Guid.NewGuid():N}", "backup", "output", first.Pages[1].Path);
             Directory.CreateDirectory(Path.GetDirectoryName(earlier));
             File.WriteAllText(earlier, $"[PDF]({link}/{pdf})");

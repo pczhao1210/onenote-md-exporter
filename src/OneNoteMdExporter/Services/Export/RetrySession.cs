@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -330,10 +331,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 foreach (var note in Directory.EnumerateFiles(saved, "*.md", SearchOption.AllDirectories))
                     stale.UnionWith(LinkedResources(note, Path.GetDirectoryName(Path.Combine(output, Path.GetRelativePath(saved, note)))));
             }
-            // Any mention of the GUID keeps the file, whatever link syntax a note uses.
+            // Keep literal mentions as well as IDs encoded in Markdown, wiki or HTML links.
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void MarkUsed(string text) => used.UnionWith(Regex.Matches(text, "[a-fA-F0-9]{32}").Select(m => m.Value));
             foreach (var note in Directory.EnumerateFiles(output, "*.md", SearchOption.AllDirectories))
-                used.UnionWith(Regex.Matches(File.ReadAllText(note), "[a-fA-F0-9]{32}").Select(m => m.Value));
+            {
+                var text = File.ReadAllText(note);
+                MarkUsed(text);
+                var decoded = Uri.UnescapeDataString(WebUtility.HtmlDecode(text));
+                if (decoded != text) MarkUsed(decoded);
+            }
             used.UnionWith(report.Pages.SelectMany(p => p.Resources ?? [])
                 .Select(r => Path.GetFileNameWithoutExtension(r.Path.Replace('\\', '/'))));
             var moved = 0;

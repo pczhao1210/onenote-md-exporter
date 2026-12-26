@@ -150,7 +150,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     Metrics = new PageMetrics(page.ExpectedImages, page.ImageReferences, page.RecoveredImages,
                         page.ImageRecoveryFailures, page.Attachements.Count(a => a.Type == AttachementType.Preview),
                         page.ExpectedFiles, page.FileAttachements.Count, page.LinkedPages.Count, page.Resumed ? 1 : 0,
-                        page.Attachements.Count(a => a.Shared)),
+                        page.Attachements.Count(a => a.Shared || a.Reused)),
                     Resources = page.Attachements.Select(a => new ExportedResource(a.Id, a.Type.ToString(),
                         a.FriendlyFileName, Path.GetRelativePath(notebook.ExportFolder, GetAttachmentFilePath(a)), a.Sha256)).ToList()
                 });

@@ -613,7 +613,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
             if (attachment.ParentPage.PriorResources.TryGetValue((attachment.Sha256, Path.GetExtension(destination)), out var priorId))
             {
+                // Retry stages a copy under the previous name; the merge keeps the identical existing file.
                 attachment.Id = priorId;
+                attachment.Reused = true;
                 destination = GetAttachmentFilePath(attachment);
                 if (File.Exists(destination) && FileHash(destination) == attachment.Sha256)
                 {

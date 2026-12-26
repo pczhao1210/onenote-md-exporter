@@ -43,6 +43,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         internal string SuspectImage { get; set; }
         internal int InlineReferences { get; set; }
         internal bool Shared { get; set; }
+        internal bool Reused { get; set; }
 
         public Attachement(Page parent)
         {

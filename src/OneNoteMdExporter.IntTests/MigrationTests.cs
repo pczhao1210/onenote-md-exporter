@@ -334,6 +334,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(saved.Pages[1].Id, Is.EqualTo(first.Pages[1].Id));
             Assert.That(saved.Pages[1].Sha256, Is.EqualTo(ExportServiceBase.FileHash(flagged)));
             Assert.That(Directory.GetFiles(Path.Combine(output, "resources")), Is.EquivalentTo(resources));
+            Assert.That(saved.Pages[1].Metrics.ReusedResources, Is.EqualTo(saved.Pages[1].Resources.Count).And.GreaterThan(0));
             foreach (var resource in saved.Pages[1].Resources)
                 Assert.That(ExportServiceBase.FileHash(Path.Combine(output, resource.Path)), Is.EqualTo(resource.Sha256));
             Assert.Throws<InvalidDataException>(() => new RetrySession(session));
@@ -375,6 +376,55 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(retry.Run([book]).Complete, Is.False);
             Assert.That(ExportServiceBase.FileHash(note), Is.EqualTo(first.Pages.Single().Sha256));
             Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "export-summary.json")), Does.Contain("fewer media"));
+        }
+
+        [Test]
+        public void Retry_MovesResourcesThatOnlyReplacedNotesUsedIntoItsBackup()
+        {
+            office.PageCount = 2;
+            office.BrokenPage = "p2";
+            var book = new Notebook { Title = "Orphans", OneNoteId = "book" };
+            var first = new MdExportService().ExportNotebook(book);
+            var session = book.SessionFolder;
+            var summary = Path.Combine(session, "export-summary.json");
+            var resources = Path.Combine(book.ExportFolder, "resources");
+            var healthy = Path.Combine(book.ExportFolder, first.Pages[0].Path);
+            var flagged = Path.Combine(book.ExportFolder, first.Pages[1].Path);
+            var link = Path.GetRelativePath(Path.GetDirectoryName(flagged), resources).Replace('\\', '/');
+            var kept = Directory.GetFiles(resources);
+            string Add(string extension)
+            {
+                var file = Path.Combine(resources, Guid.NewGuid().ToString("N") + extension);
+                File.Copy(kept[0], file);
+                return Path.GetFileName(file);
+            }
+            var duplicate = Add(".jpg");
+            var pdf = Add(".pdf");
+            var shared = Add(".png");
+            File.AppendAllText(flagged, $"\n![](<{link}/{duplicate}>)\n![]({link}/{shared})\n");
+            File.AppendAllText(healthy, $"\n![still used]({link}/{shared} \"title\")\n");
+            var earlier = Path.Combine(session, $"retry-{Guid.NewGuid():N}", "backup", "output", first.Pages[1].Path);
+            Directory.CreateDirectory(Path.GetDirectoryName(earlier));
+            File.WriteAllText(earlier, $"[PDF]({link}/{pdf})");
+            var report = JsonNode.Parse(File.ReadAllText(summary));
+            report["Pages"][1]["Sha256"] = ExportServiceBase.FileHash(flagged);
+            File.WriteAllText(summary, report.ToJsonString());
+            office.BrokenPage = null;
+
+            var interrupted = new RetrySession(session);
+            File.AppendAllText(summary, "\n");
+            Assert.Throws<InvalidDataException>(() => interrupted.Run([book]));
+            Assert.That(Directory.GetFiles(resources).Select(Path.GetFileName),
+                Is.EquivalentTo(kept.Select(Path.GetFileName).Concat([duplicate, pdf, shared])));
+
+            var retry = new RetrySession(session);
+            var result = retry.Run([book]);
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            Assert.That(result.Pages[1].Metrics.ReusedResources, Is.EqualTo(result.Pages[1].Resources.Count).And.GreaterThan(0));
+            Assert.That(Directory.GetFiles(resources).Select(Path.GetFileName),
+                Is.EquivalentTo(kept.Select(Path.GetFileName).Append(shared)));
+            Assert.That(Directory.GetFiles(Path.Combine(retry.Staging, "backup", "output", "resources")).Select(Path.GetFileName),
+                Is.EquivalentTo(new[] { duplicate, pdf }));
         }
 
         [Test]

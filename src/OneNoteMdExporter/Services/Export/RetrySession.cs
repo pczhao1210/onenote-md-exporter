@@ -205,6 +205,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var shared = attempt.Pages.SelectMany(p => p.Resources).GroupBy(r => r.Path)
                 .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
             var changes = new List<(string Target, string Backup)>();
+            var stale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var committed = false;
             try
             {
@@ -250,6 +251,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                     if (File.Exists(destination))
                     {
+                        stale.UnionWith(LinkedResources(destination, Path.GetDirectoryName(destination)));
                         File.Replace(staged, destination, saved);
                         changes.Add((destination, saved));
                     }
@@ -267,6 +269,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     Log.Warning("No pages replaced. Original session unchanged. Inspect {Staging}", Staging);
                     return report;
                 }
+                var moved = MoveUnusedResources(stale, backup, changes);
+                if (moved > 0)
+                    Log.Information("Moved {Count} resources no longer referenced by any note to {Backup}", moved, backup);
                 report.NotebookId = attempt.NotebookId;
                 report.NotebookTitle = attempt.NotebookTitle;
                 report.PagesWritten = report.Pages.Count(p => File.Exists(OriginalPath(p.OneNoteId)));
@@ -293,6 +298,58 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
             Log.Information("Updated {Report}. Remaining flagged pages: {Count}", reportPath, report.PagesOnError);
             return report;
+        }
+
+        private static readonly Regex ResourceLink = new(@"(?<=[(<""'])[^()<>""'\s]*[a-f0-9]{32}\.[A-Za-z0-9]+(?=[)>""'])");
+
+        private IEnumerable<string> LinkedResources(string note, string directory)
+        {
+            foreach (Match link in ResourceLink.Matches(File.ReadAllText(note)))
+            {
+                string path;
+                try
+                {
+                    path = Path.GetFullPath(Path.Combine(directory, Uri.UnescapeDataString(link.Value)));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    continue;
+                }
+                if (path.StartsWith(output + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    yield return path;
+            }
+        }
+
+        // Earlier versions of replaced notes may reference duplicates or old PDFs. Back up only files no note uses.
+        private int MoveUnusedResources(HashSet<string> stale, string backup, List<(string Target, string Backup)> changes)
+        {
+            foreach (var retry in Directory.EnumerateDirectories(session, "retry-*"))
+            {
+                var saved = Path.Combine(retry, "backup", "output");
+                if (retry == Staging || !Directory.Exists(saved)) continue;
+                foreach (var note in Directory.EnumerateFiles(saved, "*.md", SearchOption.AllDirectories))
+                    stale.UnionWith(LinkedResources(note, Path.GetDirectoryName(Path.Combine(output, Path.GetRelativePath(saved, note)))));
+            }
+            // Any mention of the GUID keeps the file, whatever link syntax a note uses.
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var note in Directory.EnumerateFiles(output, "*.md", SearchOption.AllDirectories))
+                used.UnionWith(Regex.Matches(File.ReadAllText(note), "[a-fA-F0-9]{32}").Select(m => m.Value));
+            used.UnionWith(report.Pages.SelectMany(p => p.Resources ?? [])
+                .Select(r => Path.GetFileNameWithoutExtension(r.Path.Replace('\\', '/'))));
+            var moved = 0;
+            foreach (var file in stale.Where(f => File.Exists(f) &&
+                Regex.IsMatch(Path.GetFileName(f), @"^[a-f0-9]{32}\.[A-Za-z0-9]+$") &&
+                !used.Contains(Path.GetFileNameWithoutExtension(f))))
+            {
+                var relative = Path.GetRelativePath(output, file);
+                CheckDestination(relative);
+                var target = Path.Combine(backup, "output", relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.Move(file, target);
+                changes.Add((file, target));
+                moved++;
+            }
+            return moved;
         }
     }
 }

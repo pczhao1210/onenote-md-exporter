@@ -2,39 +2,25 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Collections.Concurrent;
 
 namespace alxnbl.OneNoteMdExporter.Infrastructure
 {
     public static class Localizer
     {
+        private static readonly ConcurrentDictionary<string, JObject> translations = new();
+
+        private static JObject Load(string lang) => translations.GetOrAdd(lang, key =>
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Resources", $"trad.{key}.json");
+            return File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : new JObject();
+        });
+
         public static string GetString(string code)
         {
             var lang = CultureInfo.CurrentCulture.TwoLetterISOLanguageName;
-            var transFile = Path.Combine(AppContext.BaseDirectory, "Resources", $"trad.{lang}.json");
-            var transFileEn = Path.Combine(AppContext.BaseDirectory, "Resources", $"trad.en.json");
-            string localizedText = null;
-
-            if (File.Exists(transFile))
-            {
-                var tradsFile = File.ReadAllText(transFile);
-                JObject d = JObject.Parse(tradsFile);
-                localizedText = d[code]?.ToString();
-            }
-
-            if(localizedText == null)
-            {
-                // Translation not found in current language
-
-                var tradsFile = File.ReadAllText(transFileEn);
-                JObject d = JObject.Parse(tradsFile);
-
-                if (d[code] != null)
-                    localizedText = d[code].ToString();
-                else
-                    throw new InvalidOperationException($"Missing translation for code {code}");
-            }
-
-            return localizedText;
+            return Load(lang)[code]?.ToString() ?? Load("en")[code]?.ToString()
+                ?? throw new InvalidOperationException($"Missing translation for code {code}");
         }
     }
 }

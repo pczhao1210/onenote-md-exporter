@@ -26,6 +26,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             try
             {
                 notebook.Childs.Clear();
+                notebook.ResourceIds.Clear();
                 OneNoteApp.Instance.FillNodebookTree(notebook);
                 EnsureSectionPathUniqueness(notebook);
                 ExportSelected(notebook, sectionNameFilter, pageNameFilter, result);
@@ -121,6 +122,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 result.FilesExpected += page.ExpectedFiles;
                 result.FilesCopied += page.FileAttachements.Count;
                 result.InternalLinks += page.LinkedPages.Count;
+                if (page.Resumed) result.ResumedPages++;
+                result.ReusedResources += page.Attachements.Count(a => a.Shared);
                 if (page.Issues.Count == 0) continue;
                 result.PagesOnError++;
                 result.Issues.AddRange(page.Issues.Select(issue => $"{page.OneNoteId} ({page.Title}): {issue}"));

@@ -22,19 +22,6 @@ namespace alxnbl.OneNoteMdExporter.Models
         internal string TempFolder { get; set; }
         internal string SessionFolder => System.IO.Path.GetDirectoryName(ExportFolder);
 
-        public IList<Attachement> GetAllAttachments()
-        {
-            var attachments = new List<Attachement>();
-
-            foreach (Section s in GetSections(false))
-            {
-                foreach (Page p in s.Childs.Cast<Page>())
-                {
-                    attachments.AddRange(p.Attachements);
-                }
-            }
-
-            return attachments;
-        }
+        internal Dictionary<string, string> ResourceIds { get; } = new();
     }
 }

@@ -41,6 +41,9 @@ namespace alxnbl.OneNoteMdExporter
             [Option("debug", Required = false, HelpText = "Debug mode")]
             public bool Debug { get; set; }
 
+            [Option("resume", HelpText = "Store and reuse verified page conversions in this private checkpoint directory")]
+            public string CheckpointDirectory { get; set; }
+
             [Option("ignore-errors", Required = false, HelpText = "Export all notebook event in case of error")]
             public bool IgnoreErrors { get; set; }
         }
@@ -85,6 +88,7 @@ namespace alxnbl.OneNoteMdExporter
             }
             AppSettings.LoadAppSettings();
             AppSettings.Debug = opts.Debug;
+            AppSettings.CheckpointDirectory = opts.CheckpointDirectory;
 
             Log.Debug("Debug mode: {DebugMode}", AppSettings.Debug);
             InitLogger();

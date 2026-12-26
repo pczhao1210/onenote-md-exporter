@@ -29,6 +29,8 @@ namespace alxnbl.OneNoteMdExporter.Models
         public int FilesExpected { get; set; }
         public int FilesCopied { get; set; }
         public int InternalLinks { get; set; }
+        public int ResumedPages { get; set; }
+        public int ReusedResources { get; set; }
         public List<string> Issues { get; } = [];
         public bool Complete => NoteBookExportErrorCode == null && Issues.Count == 0
             && PagesOnError == 0 && PagesWritten == PagesExpected;

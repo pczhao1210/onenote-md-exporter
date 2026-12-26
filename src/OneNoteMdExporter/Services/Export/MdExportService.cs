@@ -18,6 +18,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     {
         protected override string ExportFormatCode => portable ? "markdown" : "md";
         protected override bool UseHtmlStyling => !portable && base.UseHtmlStyling;
+        private readonly ISerializer serializer = new SerializerBuilder()
+            .WithNamingConvention(CamelCaseNamingConvention.Instance)
+            .WithTypeConverter(new DateTimeConverter(formats: AppSettings.FrontMatterDateFormat, kind: DateTimeKind.Local))
+            .Build();
 
         protected override string GetResourceFolderPath(Page page)
         {
@@ -75,12 +79,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         internal override void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages)
         {
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var nextSuffix = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var page in sections.SelectMany(section => section.Childs.OfType<Page>()))
             {
                 var path = GetPageMdFilePath(page);
                 var unique = path;
-                for (var i = 1; !used.Add(unique); i++)
-                    unique = $"{Path.ChangeExtension(path, null)}-{i}.md";
+                var suffix = nextSuffix.GetValueOrDefault(path, 1);
+                while (!used.Add(unique))
+                    unique = $"{Path.ChangeExtension(path, null)}-{suffix++}.md";
+                nextSuffix[path] = suffix;
                 page.OverridePageFilePath = unique;
             }
         }
@@ -131,7 +138,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private static string EncodePath(string path)
             => string.Join("/", path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
 
-        private static string AddFrontMatterHeader(Page page, string pageMd)
+        private string AddFrontMatterHeader(Page page, string pageMd)
         {
             var headerModel = new FrontMatterHeader
             {
@@ -140,10 +147,6 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 Updated = page.LastModificationDate
             };
 
-            var serializer = new SerializerBuilder()
-                .WithNamingConvention(CamelCaseNamingConvention.Instance)
-                .WithTypeConverter(new DateTimeConverter(formats: AppSettings.FrontMatterDateFormat, kind: DateTimeKind.Local))
-                .Build();
             var headerYaml = serializer.Serialize(headerModel);
 
             return "---\n" + headerYaml + "---\n\n" + pageMd;

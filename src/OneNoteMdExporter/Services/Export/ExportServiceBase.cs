@@ -87,9 +87,6 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 OneNoteApp.Instance.GetPageContent(page.OneNoteId, out var xmlPageContentStr, PageInfo.piBinaryDataFileType);
 
-                // Alternative : return page content without binaries
-                //oneNoteApp.GetHierarchy(page.OneNoteId, HierarchyScope.hsChildren, out var xmlAttach);
-
                 var xmlPageContent = XDocument.Parse(xmlPageContentStr).Root;
                 var ns = xmlPageContent.Name.Namespace;
                 page.Author = xmlPageContent.Element(ns + "Title")?.Element(ns + "OE")?.Attribute("author")?.Value ?? "unknown";
@@ -97,52 +94,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var images = xmlPageContent.Descendants(ns + "Image").ToList();
                 page.ExpectedImages = images.Count;
 
-                if (!AppSettings.DisablePageXmlPreProcessing)
-                {
-                    // Make various OneNote XML fixes before page export
-                    try
-                    {
-                        page.OverrideOneNoteId = PageXmlPreProcessing(xmlPageContent);
-                    }
-                    catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
-                    {
-                        page.Warn($"XML preprocessing failed, publishing the original page: {ex.Message}");
-                    }
-                }
-
-
-                var docxFileTmpFile = Path.Combine(GetTmpFolder(page), page.Id + ".docx");
-
-                if (File.Exists(docxFileTmpFile))
-                    File.Delete(docxFileTmpFile);
-
                 PrepareFolders(page);
-
-                Log.Debug($"{page.OneNoteId}: start OneNote docx publish");
-                if (page.OverrideOneNoteId != null)
-                    Log.Debug($"Actually using temporary page ${page.OverrideOneNoteId}");
-
-                // Request OneNote to export the page into a DocX file
-                OneNoteApp.Instance.Publish(page.OverrideOneNoteId ?? page.OneNoteId, Path.GetFullPath(docxFileTmpFile), PublishFormat.pfWord);
-
-                Log.Debug($"{page.OneNoteId}: success");
-
-                if (AppSettings.Debug || AppSettings.KeepOneNoteTempFiles)
-                {
-                    // If debug mode enabled, copy the page docx file next to the page md file
-                    var docxFilePath = GetDiagnosticPath(page, ".docx");
-                    File.Copy(docxFileTmpFile, docxFilePath, true);
-                }
-
-                // Convert docx file into Md using PanDoc
-                var pageMd = ConverterService.ConvertDocxToMd(page, docxFileTmpFile, GetTmpFolder(page));
-
-                if (AppSettings.Debug)
-                {
-                    // And write Pandoc markdown file
-                    var mdPanDocFilePath = GetDiagnosticPath(page, ".pandoc.md");
-                    File.WriteAllText(mdPanDocFilePath, pageMd);
-                }
+                var checkpoint = string.IsNullOrWhiteSpace(AppSettings.CheckpointDirectory) || AppSettings.Debug || AppSettings.KeepOneNoteTempFiles
+                    ? null : new PageCheckpoint(page, xmlPageContentStr, UseHtmlStyling);
+                page.Resumed = checkpoint?.TryRestore() == true;
+                string pageMd;
+                if (page.Resumed)
+                    pageMd = File.ReadAllText(Path.Combine(GetTmpFolder(page), "pandoc", "page.md"));
+                else
+                    pageMd = PublishAndConvert(page, xmlPageContent);
 
                 ConverterService.PageMdPostConversion(ref pageMd, page.Title, UseHtmlStyling);
                 if (!ExtractImagesToResourceFolder(page, ref pageMd) || page.ImageReferences < images.Count)
@@ -153,11 +113,13 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 if (string.IsNullOrWhiteSpace(pageMd) && xmlPageContent.Descendants(ns + "Outline").Any())
                     page.Warn("Page with OneNote content produced an empty body.");
 
-                // Apply post processing specific to an export format
-                pageMd = FinalizePageMdPostProcessing(page, pageMd);
-
-                WritePageMdFile(page, pageMd);
-
+                WritePageMdFile(page, FinalizePageMdPostProcessing(page, pageMd));
+                if (page.Issues.Count == 0)
+                {
+                    if (!page.Resumed) checkpoint?.Save(page);
+                    foreach (var attachment in page.Attachements.Where(a => a.ContentKey != null && !a.Shared))
+                        page.GetNotebook().ResourceIds.TryAdd(attachment.ContentKey, attachment.Id);
+                }
                 return page.Issues.Count == 0;
             }
             catch (Exception ex)
@@ -216,6 +178,29 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 page.Warn(ex.Message);
                 return false;
             }
+        }
+
+        private string PublishAndConvert(Page page, XElement content)
+        {
+            if (!AppSettings.DisablePageXmlPreProcessing)
+            {
+                try
+                {
+                    page.OverrideOneNoteId = PageXmlPreProcessing(content);
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
+                {
+                    page.Warn($"XML preprocessing failed, publishing the original page: {ex.Message}");
+                }
+            }
+            var docx = Path.Combine(GetTmpFolder(page), page.Id + ".docx");
+            File.Delete(docx);
+            OneNoteApp.Instance.Publish(page.OverrideOneNoteId ?? page.OneNoteId, docx, PublishFormat.pfWord);
+            if (AppSettings.Debug || AppSettings.KeepOneNoteTempFiles)
+                File.Copy(docx, GetDiagnosticPath(page, ".docx"), true);
+            var markdown = ConverterService.ConvertDocxToMd(page, docx, GetTmpFolder(page));
+            if (AppSettings.Debug) File.WriteAllText(GetDiagnosticPath(page, ".pandoc.md"), markdown);
+            return markdown;
         }
 
         protected abstract string GetPageWikilink(Page source, Page target, string linkText);
@@ -553,8 +538,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 try
                 {
                     if (attach.Type == AttachementType.File)
-                        CopyVerified(attach.ActualSourceFilePath, GetAttachmentFilePath(attach));
-                    FinalizeExportPageAttachments(page, attach);
+                        CopyVerified(attach);
+                    if (!attach.Shared) FinalizeExportPageAttachments(page, attach);
                     if (attach.Type == AttachementType.File &&
                         !InsertPageMdAttachmentReference(ref pageMdFileContent, attach, GetAttachmentMdReference))
                         page.Warn($"Attachment appended instead of placed inline: {attach.FriendlyFileName}");
@@ -571,14 +556,28 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
-        private static void CopyVerified(string source, string destination)
+        private void CopyVerified(Attachement attachment)
         {
+            var destination = GetAttachmentFilePath(attachment);
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
-            using var input = File.OpenRead(source);
+            using var input = File.OpenRead(attachment.ActualSourceFilePath);
+            var hash = SHA256.HashData(input);
+            if (AppSettings.DeduplicateResources)
+            {
+                var name = attachment.Type == AttachementType.File ? attachment.FriendlyFileName : Path.GetExtension(destination);
+                attachment.ContentKey = $"{Path.GetDirectoryName(destination)}|{attachment.Type}|{name}|{Convert.ToHexString(hash)}";
+                if (attachment.ParentPage.GetNotebook().ResourceIds.TryGetValue(attachment.ContentKey, out var id))
+                {
+                    attachment.Id = id;
+                    attachment.Shared = true;
+                    return;
+                }
+            }
+            input.Position = 0;
             using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite);
             input.CopyTo(output);
-            input.Position = output.Position = 0;
-            if (input.Length != output.Length || !SHA256.HashData(input).SequenceEqual(SHA256.HashData(output)))
+            output.Position = 0;
+            if (input.Length != output.Length || !hash.SequenceEqual(SHA256.HashData(output)))
                 throw new IOException($"Copy verification failed: {destination}");
         }
 
@@ -665,7 +664,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         public bool ExtractImagesToResourceFolder(Page page, ref string mdFileContent)
         {
             var allImagesExported = true;
-            var copiedSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var copied = new Dictionary<string, Attachement>(StringComparer.OrdinalIgnoreCase);
 
             Attachement exportImage(string sourceReference)
             {
@@ -702,6 +701,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     return null;
                 }
 
+                if (copied.TryGetValue(sourcePath, out var previous))
+                {
+                    page.ImageReferences++;
+                    return previous;
+                }
+
                 if (!File.Exists(sourcePath))
                 {
                     LogImageExportWarning(page, sourceReference, "Pandoc did not create the referenced media file.");
@@ -723,51 +728,25 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     allImagesExported = false;
                 }
 
-                var imgAttach = page.ImageAttachements
-                    .FirstOrDefault(img => PathExtensions.PathEquals(img.ActualSourceFilePath, sourcePath));
-                var attachmentAdded = false;
-
-                if (imgAttach == null)
+                var imgAttach = new Attachement(page)
                 {
-                    imgAttach = new Attachement(page)
-                    {
-                        Type = AttachementType.Image,
-                        ActualSourceFilePath = sourcePath,
-                        OriginalUserFilePath = sourcePath,
-                        PanDocFilePath = sourceReference
-                    };
-
-                    page.Attachements.Add(imgAttach);
-                    attachmentAdded = true;
-                }
-
-                if (!copiedSourcePaths.Contains(sourcePath))
+                    Type = AttachementType.Image,
+                    ActualSourceFilePath = sourcePath,
+                    OriginalUserFilePath = sourcePath,
+                    PanDocFilePath = sourceReference
+                };
+                try
                 {
-                    var attachmentPath = GetAttachmentFilePath(imgAttach);
-
-                    try
-                    {
-                        CopyVerified(sourcePath, attachmentPath);
-                        copiedSourcePaths.Add(sourcePath);
-                    }
-                    catch (IOException ex)
-                    {
-                        if (attachmentAdded)
-                            page.Attachements.Remove(imgAttach);
-                        LogImageExportWarning(page, sourceReference, ex.Message);
-                        allImagesExported = false;
-                        return null;
-                    }
-                    catch (UnauthorizedAccessException ex)
-                    {
-                        if (attachmentAdded)
-                            page.Attachements.Remove(imgAttach);
-                        LogImageExportWarning(page, sourceReference, ex.Message);
-                        allImagesExported = false;
-                        return null;
-                    }
+                    CopyVerified(imgAttach);
                 }
-
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    LogImageExportWarning(page, sourceReference, ex.Message);
+                    allImagesExported = false;
+                    return null;
+                }
+                copied.Add(sourcePath, imgAttach);
+                page.Attachements.Add(imgAttach);
                 page.ImageReferences++;
                 return imgAttach;
             }
@@ -877,6 +856,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
             foreach (var attachment in page.Attachements)
             {
+                if (attachment.Shared) continue;
                 TryDeleteExportArtifact(GetAttachmentFilePath(attachment), page);
                 CleanupExportPageAttachmentArtifacts(page, attachment);
             }

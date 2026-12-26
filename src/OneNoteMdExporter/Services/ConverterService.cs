@@ -33,16 +33,12 @@ namespace alxnbl.OneNoteMdExporter.Services
             if (!File.Exists(pandocPath)) pandocPath = OperatingSystem.IsWindows() ? "pandoc.exe" : "pandoc";
             var mdFilePath = Path.Combine(tmpDir, "page.md");
  
-            var arguments = $"\"{Path.GetFullPath(inputFilePath)}\" " +
-                            $"--to={AppSettings.PanDocMarkdownFormat} " +
-                            $"-o \"{Path.GetFullPath(mdFilePath)}\" " +
-                            $"--wrap=none " + // Mandatory to avoid random quote block to be added to markdown
-                            $"--extract-media=\"{tmpDir}\"";
-
             var startInfo = new ProcessStartInfo
             {
                 FileName = pandocPath,
-                Arguments = arguments,
+                WorkingDirectory = tmpDir,
+                ArgumentList = { Path.GetFullPath(inputFilePath), $"--to={AppSettings.PanDocMarkdownFormat}",
+                    "-o", "page.md", "--wrap=none", "--extract-media=." },
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,

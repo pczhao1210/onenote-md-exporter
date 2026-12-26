@@ -38,6 +38,8 @@ namespace alxnbl.OneNoteMdExporter.Models
         public string OverrideExportFilePath { get; set; }
 
         public Page ParentPage { get; set; }
+        internal string ContentKey { get; set; }
+        internal bool Shared { get; set; }
 
         public Attachement(Page parent)
         {

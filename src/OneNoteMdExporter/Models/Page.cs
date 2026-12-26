@@ -40,6 +40,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         internal int ExpectedImages { get; set; }
         internal int ImageReferences { get; set; }
         internal int ExpectedFiles { get; set; }
+        internal bool Resumed { get; set; }
         internal void Warn(string message)
         {
             Issues.Add(message);

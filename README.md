@@ -41,6 +41,19 @@ Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failu
 3 page errors, 4 incomplete selection/validation, 5 interrupted notebook or I/O failure.
 `--ignore-errors` continues with later notebooks without masking failures.
 
+### Large notebooks and interrupted runs
+
+Use `--resume "D:\private\OneNote-checkpoints"` on **both** the first run and retries.
+Successful page conversions are cached outside the import tree. The next run reads OneNote again,
+reuses verified Pandoc results for unchanged pages, retries uncached pages, and regenerates all IDs,
+links and resources in a **new** output directory. This is not incremental import into Joplin.
+Debug and `KeepOneNoteTempFiles` bypass the cache. Checkpoints contain unencrypted notes and media:
+use a private local directory, not an import or sync folder, and remove it when finished.
+
+`DeduplicateResources` (off by default) shares byte-identical images within the same resource
+directory and file type. Attached files must also have identical names. See `ResumedPages` and
+`ReusedResources` in the report.
+
 # Export formats supported
 
 | Option | Import procedure |

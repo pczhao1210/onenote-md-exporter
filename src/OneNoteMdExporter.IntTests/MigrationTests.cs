@@ -7,7 +7,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace alxnbl.OneNoteMdExporter.IntTests
@@ -38,6 +37,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             typeof(OneNoteApp).GetProperty(nameof(OneNoteApp.Instance)).SetValue(null, null);
             AppSettings.LoadAppSettings();
             AppSettings.Debug = false;
+            AppSettings.CheckpointDirectory = null;
             Environment.CurrentDirectory = previousDirectory;
             Directory.Delete(root, true);
         }
@@ -99,6 +99,54 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(service.Link(parent, second), Is.EqualTo(expected));
         }
 
+        [TestCase(ExportFormat.Markdown)]
+        [TestCase(ExportFormat.JoplinMdFolder)]
+        public void Resume_RebuildsLinksAndReusesOnlyVerifiedPages(ExportFormat format)
+        {
+            AppSettings.CheckpointDirectory = Path.Combine(root, "checkpoints");
+            AppSettings.DeduplicateResources = true;
+            office.PageCount = 2;
+            var service = ExportServiceFactory.GetExportService(format);
+            var book = new Notebook { Title = "Resume", OneNoteId = "book" };
+            var first = service.ExportNotebook(book);
+            Assert.That(first.Complete, Is.True, string.Join("\n", first.Issues));
+            Assert.That(first.ReusedResources, Is.EqualTo(10));
+            Assert.That(office.Publications, Is.EqualTo(2));
+            var initial = Directory.GetFiles(Path.Combine(book.ExportFolder, "resources")).Select(Path.GetFileName).ToArray();
+            Assert.That(initial, Has.Length.EqualTo(10));
+            var second = service.ExportNotebook(book);
+            Assert.That(second.Complete, Is.True, string.Join("\n", second.Issues));
+            Assert.That(second.ResumedPages, Is.EqualTo(2));
+            Assert.That(office.Publications, Is.EqualTo(2));
+            Assert.That(Directory.GetFiles(Path.Combine(book.ExportFolder, "resources")).Select(Path.GetFileName),
+                Has.None.Matches<string>(name => initial.Contains(name)));
+
+            File.WriteAllText(Directory.GetFiles(AppSettings.CheckpointDirectory, "*.zip").First(), "corrupt");
+            var repaired = service.ExportNotebook(book);
+            Assert.That(repaired.ResumedPages, Is.EqualTo(1));
+            Assert.That(office.Publications, Is.EqualTo(3));
+            Assert.That(repaired.Complete, Is.True);
+            office.ContentRevision++;
+            var changed = service.ExportNotebook(book);
+            Assert.That(changed.ResumedPages, Is.Zero);
+            Assert.That(office.Publications, Is.EqualTo(5));
+            Assert.That(changed.Complete, Is.True);
+        }
+
+        [Test]
+        public void LargeSection_PlansDistinctPathsForTruncatedAndRepeatedTitles()
+        {
+            var book = new Notebook { Title = "Book", ExportFolder = root };
+            var section = new Section(book) { Title = "S" };
+            var pages = Enumerable.Range(0, 10000)
+                .Select(i => new Page(section) { Title = new string('X', 60) + i }).ToList();
+            section.Childs.AddRange(pages);
+            new MdExportService().PrepareStructure(book, [section], pages);
+            Assert.That(pages.Select(p => p.OverridePageFilePath).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+                Is.EqualTo(pages.Count));
+            Assert.That(pages.Last().OverridePageFilePath, Does.EndWith("-9999.md"));
+        }
+
         private sealed class TestMarkdown(bool portable) : MdExportService(portable)
         {
             public string Link(Page source, Page target) => GetPageWikilink(source, target, "See");
@@ -106,6 +154,10 @@ namespace alxnbl.OneNoteMdExporter.IntTests
 
         public class FixtureOffice : DispatchProxy
         {
+            public int PageCount { get; set; } = 1;
+            public int Publications { get; private set; }
+            public int ContentRevision { get; set; }
+
             protected override object Invoke(MethodInfo method, object[] args)
             {
                 const string dates = "dateTime='2025-02-03T15:05:06Z' lastModifiedTime='2025-02-04T15:05:06Z'";
@@ -114,15 +166,18 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                     case "GetHierarchy":
                         args[2] = (string)args[0] == "book"
                             ? $"<Notebook><SectionGroup name='Group' ID='g' {dates}><Section name='Section' ID='s' {dates}/></SectionGroup></Notebook>"
-                            : $"<Section><Page ID='p' name='Long text' pageLevel='1' {dates}/></Section>";
+                            : "<Section>" + string.Concat(Enumerable.Range(1, PageCount)
+                                .Select(i => $"<Page ID='p{i}' name='Long text' pageLevel='1' {dates}/>")) + "</Section>";
                         break;
                     case "GetHyperlinkToObject":
-                        args[2] = "onenote:#Long&page-id={1234}";
+                        args[2] = "onenote:#Long&page-id={" + args[0] + "}";
                         break;
                     case "GetPageContent":
-                        args[1] = new XElement("Page", Enumerable.Range(0, 10).Select(_ => new XElement("Image"))).ToString();
+                        args[1] = new XElement("Page", new XAttribute("revision", ContentRevision),
+                            Enumerable.Range(0, 10).Select(_ => new XElement("Image"))).ToString();
                         break;
                     case "Publish":
+                        Publications++;
                         File.Copy(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"), (string)args[1]);
                         break;
                     default:

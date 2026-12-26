@@ -146,6 +146,8 @@ namespace alxnbl.OneNoteMdExporter.Infrastructure
         /// Enable verbose mode and keep temporary files (.docx)
         /// </summary>
         public static bool Debug { get; set; } = false;
+        public static string CheckpointDirectory { get; set; }
+        public static bool DeduplicateResources { get; set; }
 
 
         public static void LoadAppSettings()

@@ -1,0 +1,38 @@
+# OneNote Md Exporter development guide
+
+The goal is a verifiable migration, not just valid Markdown. Keep notes, images, attachments, hierarchy and links together. If content cannot be recovered, preserve what is available, report the affected page and return an incomplete result.
+
+## Build and test
+
+Run from the repository root with the .NET 10 SDK and Pandoc on `PATH`:
+
+```sh
+dotnet build src/OneNoteMdExporter.sln
+dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"
+```
+
+- Start with the affected NUnit cases in `src/OneNoteMdExporter.IntTests/`. Run the non-Office suite before shipping. It uses a simulated OneNote interface and a real ten-image DOCX fixture. Do not replace it with a text-only mock.
+- Windows runs additional raster checks. For actual COM tests, open the `TestBloc` sample in desktop OneNote with Word installed, then run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory=Office"`. See [README](README.md#build-sources) for the sample.
+- For RAW changes, set `JOPLIN_CLI` to the absolute path of the Joplin terminal executable and run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory=JoplinCli"`. Check that the round-trip ran, not just that the suite passed. Distinguish skipped tests and simulated exports from desktop verification.
+
+## Where to change behavior
+
+Paths below are relative to `src/OneNoteMdExporter/`.
+
+- `Program.cs` owns CLI selection and exit codes. Keep format numbers stable: `1` Obsidian, `2` Joplin RAW, `3` portable Markdown.
+- `Services/Export/ExportWorkflow.cs` plans paths and indexes links before conversion, validates final files and writes `export-summary.json`. Keep OneNote COM calls serial.
+- `Services/Export/ExportServiceBase.cs` handles page conversion, recovery and resource copies. `SourcePreservation.cs` handles original data and PDF fallback. `Services/ConverterService.cs` invokes Pandoc and protects code during text transformations.
+- `Services/Export/MdExportService.cs` writes vault-relative Wikilinks or URL-encoded note-relative Markdown links. `JoplinExportService.cs` writes RAW items; update `JoplinRawValidator.cs` and round-trip tests together when changing their layout.
+- For a setting, update `Infrastructure/AppSettings.cs`, `appSettings.json` and the README together. Keep CLI prompts aligned in `Resources/trad.*.json`.
+
+## Migration invariants
+
+- Create a fresh session. Only `output/` is imported. Keep reports, diagnostics, private sources and checkpoints outside it. Never clean an earlier export or delete files outside the current operation's owned paths.
+- Verify copies and final references. Do not guess image placement, silently omit missing files or drop a note because one attachment failed. Preserve unresolved links and report them. Protect inline and fenced code from rewrites.
+- Resume only verified conversion intermediates, never old target IDs or rewritten links. Keep shared resources intact during page rollback.
+- Joplin imports every root `.md` as an item. Keep parent IDs, resource metadata, binaries and note-tag associations consistent. End the metadata footer at `type_` without an extra newline.
+- Add focused regression cases using synthetic data. Do not commit personal notebooks, exports, logs, checkpoint archives or vendor binaries.
+
+## Release
+
+Every branch push builds and tests on Windows. Only the current `main` commit may update the single mutable `latest` release. Keep archive names stable, verify the Pandoc checksum and preserve licenses. Do not create versioned releases or bypass the build with manual uploads. See the [release procedure](doc/publish-new-release.md).

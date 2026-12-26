@@ -4,10 +4,13 @@
     <TargetFramework>net10.0-windows7.0</TargetFramework>
 
     <IsPackable>false</IsPackable>
+    <GenerateSupportedOSPlatformAttribute>false</GenerateSupportedOSPlatformAttribute>
+    <GenerateTargetPlatformAttribute>false</GenerateTargetPlatformAttribute>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <COMReference Include="Microsoft.Office.OneNote.dll">
+    <COMReference Include="Microsoft.Office.OneNote.dll" Condition="'$(MSBuildRuntimeType)' != 'Core'">
       <WrapperTool>tlbimp</WrapperTool>
       <VersionMinor>1</VersionMinor>
       <VersionMajor>1</VersionMajor>
@@ -20,7 +23,7 @@
   <ItemGroup>
     <!-- COMReference of OneNoteMdExporter not yet supported by DotNet5 -->
     <PackageReference Include="NUnit" Version="4.1.0" />
-    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.4.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
   </ItemGroup>
 

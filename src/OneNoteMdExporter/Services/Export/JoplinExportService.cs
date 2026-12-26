@@ -24,9 +24,6 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         internal static string GetNoteBookFolderRoot(Node node)
             => node.GetNotebook().ExportFolder;
 
-        protected override string GetExportContentFolderPath(Notebook notebook)
-            => notebook.ExportFolder;
-        
         protected override string GetResourceFolderPath(Page node)
             => Path.Combine(GetNoteBookFolderRoot(node), JoplinResourceFolderName);
 
@@ -61,81 +58,13 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private static string GetSectionMdFilePath(Node section)
             => Path.Combine(GetNoteBookFolderRoot(section), $"{section.Id}.md");
 
-        /// <summary>
-        /// Export a notebook in Joplin folder format
-        /// </summary>
-        /// <param name="notebook">The notebook</param>
-        /// <param name="sectionNameFilter">Only export the specified section</param>
-        /// <param name="pageNameFilter">Only export the specified page</param>
-        public override NotebookExportResult ExportNotebookInTargetFormat(Notebook notebook, string sectionNameFilter = "", string pageNameFilter = "")
+        internal override void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages)
         {
-            var result = new NotebookExportResult();
-
-            // Get all sections and section groups, or the one specified in parameter if any
-            var sections = notebook.GetSections(true).Where(s => string.IsNullOrEmpty(sectionNameFilter) || s.Title == sectionNameFilter).ToList();
-
-            Log.Information(string.Format(Localizer.GetString("FoundXSectionsAndSecGrp"), sections.Count));
-
-            // Phase 1: Build complete tree and collect metadata
-            Log.Information(Localizer.GetString("NotebookProcessingStartingPhase1"));
-            var allNodes = new List<Node>(); // Will contain both sections and pages
-            var allPages = new List<Page>();
-
-            // First, collect all sections and section groups
-            foreach (Section section in sections)
-            {
-                allNodes.Add(section);
-                
-
-                if (!section.IsSectionGroup)
-                {
-                    // Get pages list and collect metadata
-                    var pages = OneNoteApp.Instance.FillSectionPages(section).Where(p => string.IsNullOrEmpty(pageNameFilter) || p.Title == pageNameFilter).ToList();
-                    allPages.AddRange(pages);
-                    allNodes.AddRange(pages);
-                }
-            }
-
-            // Phase 2: Export content and convert to markdown
-            Log.Information("\n" + Localizer.GetString("NotebookProcessingStartingPhase2"));
-
-            // First export all sections (including section groups)
-            int cmptSect = 0;
-            foreach (Section section in sections)
-            {
-                Log.Information($"- {Localizer.GetString("Section")} ({++cmptSect}/{sections.Count}) :  {section.GetPath(AppSettings.MdMaxFileLength)}\\{section.Title}");
-
+            foreach (var section in notebook.GetSections(true))
                 WriteSectionNodeMdFile(section);
-            }
-
-            // Then export all pages
-            int cmptPage = 0;
-            foreach (Page page in allPages)
-            {
-                if (!RenewOneNoteConnectionIfNeeded(cmptPage))
-                {
-                    result.PagesOnError += allPages.Count - cmptPage;
-                    break;
-                }
-
-                if (AppSettings.ProcessingOfPageHierarchy == PageHierarchyEnum.HierarchyAsFolderTree)
-                {
+            if (AppSettings.ProcessingOfPageHierarchy == PageHierarchyEnum.HierarchyAsFolderTree)
+                foreach (var page in pages)
                     MovePageHierarchyInADedicatedNotebook(page);
-                }
-                Log.Information($"- {Localizer.GetString("Page")} {++cmptPage}/{allPages.Count} : {page.Parent.Title} / {page.TitleWithPageLevelTabulation}");
-
-                var success = ExportPage(page);
-
-                if (!success) result.PagesOnError++;
-                if (OneNoteApp.Instance == null)
-                {
-                    result.PagesOnError += allPages.Count - cmptPage;
-                    Log.Error("Stopping the notebook export because the OneNote connection is unavailable.");
-                    break;
-                }
-            }
-
-            return result;
         }
 
         /// <summary>
@@ -330,9 +259,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         }
 
 
-        protected override string GetPageWikilink(string linkText, string mdFilePath, string pageId)
-        {
-                return $"[{linkText}](:/{pageId})";
-        }
+        protected override string GetPageWikilink(Page source, Page target, string linkText)
+            => $"[{linkText}](:/{target.Id})";
     }
 }

@@ -49,7 +49,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         public string GetPath(int pageTitleMaxLength)
         {
             if (Parent == null)
-                return Title.RemoveInvalidFileNameChars().Left(pageTitleMaxLength);
+                return Title.SafeName(pageTitleMaxLength, "Notebook");
             else
                 return Path.Combine(
                     Parent.GetPath(pageTitleMaxLength),
@@ -81,7 +81,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         public string GetNotebookPath()
         {
             if (Parent == null)
-                return Title.RemoveInvalidFileNameChars();
+                return Title.SafeName(AppSettings.MdMaxFileLength, "Notebook");
             else
                 return Parent.GetNotebookPath();
         }

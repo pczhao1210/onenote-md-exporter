@@ -15,7 +15,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         public void SetParentPage(Page parentPage)
         {
             ParentPage = parentPage;
-            parentPage.ChildPages.Add(this);
+            parentPage?.ChildPages.Add(this);
         }
 
         public IList<Page> ChildPages { get; set; } = [];
@@ -33,7 +33,18 @@ namespace alxnbl.OneNoteMdExporter.Models
             } 
         }
         public string TitleWithNoInvalidChars(int maxLength)
-            => Title.RemoveInvalidFileNameChars().TrimEnd().Left(maxLength); // TrimEnd -> Fix https://github.com/alxnbl/onenote-md-exporter/issues/93
+            => Title.SafeName(System.Math.Min(maxLength, Infrastructure.AppSettings.PageTitleMaxLength), "Untitled");
+
+        internal List<string> Issues { get; } = [];
+        internal List<Page> LinkedPages { get; } = [];
+        internal int ExpectedImages { get; set; }
+        internal int ImageReferences { get; set; }
+        internal int ExpectedFiles { get; set; }
+        internal void Warn(string message)
+        {
+            Issues.Add(message);
+            Serilog.Log.Warning("Page '{Page}': {Issue}", Title, message);
+        }
 
         public IList<Attachement> Attachements { get; set; } = [];
         public IList<Attachement> ImageAttachements { get => Attachements.Where(a => a.Type == AttachementType.Image).ToList(); }

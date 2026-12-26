@@ -22,5 +22,15 @@ namespace alxnbl.OneNoteMdExporter.Models
         /// Number of pages that fail to be exported
         /// </summary>
         public int PagesOnError { get; set; } = 0;
+        public int PagesExpected { get; set; }
+        public int PagesWritten { get; set; }
+        public int ImagesExpected { get; set; }
+        public int ImagesReferenced { get; set; }
+        public int FilesExpected { get; set; }
+        public int FilesCopied { get; set; }
+        public int InternalLinks { get; set; }
+        public List<string> Issues { get; } = [];
+        public bool Complete => NoteBookExportErrorCode == null && Issues.Count == 0
+            && PagesOnError == 0 && PagesWritten == PagesExpected;
     }
 }

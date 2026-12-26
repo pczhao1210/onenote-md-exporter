@@ -1,14 +1,10 @@
-﻿using alxnbl.OneNoteMdExporter.Infrastructure;
-using alxnbl.OneNoteMdExporter.Models;
+﻿using alxnbl.OneNoteMdExporter.Models;
 using Microsoft.Office.Interop.OneNote;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
-using System.Text.RegularExpressions;
-using alxnbl.OneNoteMdExporter.Services;
 using Serilog;
-using alxnbl.OneNoteMdExporter.Services.Export;
 
 namespace alxnbl.OneNoteMdExporter.Helpers
 {
@@ -31,7 +27,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                     CreationDate = element.GetDate("lastModifiedTime"),
                     LastModificationDate = element.GetDate("lastModifiedTime")
                 };
-            }).Where(element => element.Title != TemporaryNotebook.Title).ToList();
+            }).Where(element => !element.Title.StartsWith(TemporaryNotebook.Title, StringComparison.Ordinal)).ToList();
         }
 
         public static DateTime GetDate(this XElement element, string attributeName)
@@ -39,7 +35,11 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             DateTime dt;
             if (DateTime.TryParse(element.Attribute(attributeName)?.Value, out var datetimeRes))
                 dt = datetimeRes;
-            else dt = DateTime.Now;
+            else
+            {
+                Log.Warning("Missing or invalid {Attribute} on {Name}", attributeName, element.Attribute("name")?.Value);
+                dt = DateTime.UtcNow;
+            }
             return dt;
         }
 
@@ -49,6 +49,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             {
                 Title = element.Attribute("name")?.Value,
                 OneNoteId = element.Attribute("ID")?.Value,
+                IsLocked = (bool?)element.Attribute("locked") == true || (bool?)element.Attribute("isLocked") == true,
                 OneNotePath = element.Attribute("path")?.Value,
                 CreationDate = element.GetDate("lastModifiedTime"),
                 LastModificationDate = element.GetDate("lastModifiedTime"),
@@ -60,22 +61,6 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                 }
             };
 
-            //// Register section mapping with programmatic ID
-            //try
-            //{
-            //    OneNoteApp.Instance.GetHyperlinkToObject(section.OneNoteId, null, out string sectionLink);
-            //    var sectionIdMatch = Regex.Match(sectionLink, @"section-id=\{([^}]+)\}", RegexOptions.IgnoreCase);
-            //    if (sectionIdMatch.Success)
-            //    {
-            //        var programmaticId = sectionIdMatch.Groups[1].Value;
-            //        ConverterService.RegisterSectionMapping(section.OneNoteId, programmaticId, section.GetAbsolutePath(AppSettings.MdMaxFileLength), section.Title);
-            //    }
-            //}
-            //catch (Exception ex)
-            //{
-            //    Log.Warning($"Failed to generate programmatic ID for section {section.Title}: {ex.Message}");
-            //}
-
             return section;
         }
 
@@ -83,43 +68,15 @@ namespace alxnbl.OneNoteMdExporter.Helpers
         {
             var pageId = element.Attribute("ID")?.Value;
 
-            _ = DateTime.TryParse(element.Attribute("dateTime").Value, out var creationDate);
-            _ = DateTime.TryParse(element.Attribute("lastModifiedTime").Value, out var lastModificationDate);
-            _ = int.TryParse(element.Attribute("pageLevel").Value, out var pageLevel);
-
-            var title = element.Attribute("name").Value;
-
-            // Limit title max size, especially for notes with no title where the 1st paragraph is returned as a title
-            if (title.Length > AppSettings.PageTitleMaxLength)
-                title = new string(title.Take(AppSettings.PageTitleMaxLength).ToArray()) + "...";
-
-            var page = new Page(parentSection)
+            var title = element.Attribute("name")?.Value;
+            return new Page(parentSection)
             {
                 OneNoteId = pageId,
-                Title = title,
-                PageLevel = pageLevel,
-                CreationDate = creationDate,
-                LastModificationDate = lastModificationDate
+                Title = string.IsNullOrWhiteSpace(title) ? "Untitled" : title,
+                PageLevel = int.TryParse(element.Attribute("pageLevel")?.Value, out var level) ? Math.Clamp(level, 1, 3) : 1,
+                CreationDate = element.GetDate("dateTime"),
+                LastModificationDate = element.GetDate("lastModifiedTime")
             };
-
-            // Register page mapping with programmatic ID
-            try
-            {
-                OneNoteApp.Instance.GetHyperlinkToObject(page.OneNoteId, null, out string pageLink);
-                var pageIdMatch = Regex.Match(pageLink, @"page-id=\{([^}]+)\}", RegexOptions.IgnoreCase);
-                if (pageIdMatch.Success)
-                {
-                    var oneNoteLinkTranslatorService = new OneNoteLinkTranslatorService();
-                    var programmaticId = pageIdMatch.Groups[1].Value;
-                    oneNoteLinkTranslatorService.RegisterPageMapping(page.Id, page.OneNoteId, programmaticId, page.GetPageFileAbsolutePath(AppSettings.MdMaxFileLength), page.Title);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"Failed to generate programmatic ID for page {page.Title}: {ex.Message}");
-            }
-
-            return page;
         }
 
 
@@ -167,6 +124,11 @@ namespace alxnbl.OneNoteMdExporter.Helpers
         {
             oneNoteApp.GetHierarchy(section.OneNoteId, HierarchyScope.hsPages, out var xmlStr);
             var xmlSection = XDocument.Parse(xmlStr).Root;
+            return ReadPages(section, xmlSection);
+        }
+
+        internal static IList<Page> ReadPages(Section section, XElement xmlSection)
+        {
             var ns = xmlSection.Name.Namespace;
 
             var xmlPages = xmlSection.Descendants(ns + "Page")
@@ -186,6 +148,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                 if (page.PageLevel == 1)
                 {
                     pageL1Cursor = page;
+                    pageL2Cursor = null;
                 }
                 else if (page.PageLevel == 2)
                 {

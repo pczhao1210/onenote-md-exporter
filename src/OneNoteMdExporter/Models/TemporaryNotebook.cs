@@ -38,14 +38,14 @@ namespace alxnbl.OneNoteMdExporter.Models
 
             if (OneNoteId == null)
             {
-                OneNotePath = Path.GetFullPath(@$"{Localizer.GetString("ExportFolder")}\{Title}");
+                OneNotePath = Path.GetFullPath(Path.Combine(Localizer.GetString("ExportFolder"), Title + Guid.NewGuid().ToString("N")));
 
                 // Create Temporary notebook if not exists and open at OneNote
                 oneNoteApp.OpenHierarchy(OneNotePath, null, out string tempNotebookId, CreateFileType.cftNotebook);
-                OneNoteId = tempNotebookId;
 
                 // Create new Section at Temporary notebook if not exists and open at OneNote
                 var sectionName = $"{DateTime.Now:yyyy-MM-dd HH-mm}.one";
+                OneNoteId = tempNotebookId;
                 oneNoteApp.OpenHierarchy(sectionName, OneNoteId, out string tempSectionId, CreateFileType.cftSection);
                 SectionOneNoteId = tempSectionId;
 
@@ -73,7 +73,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         }
 
         /// <summary>
-        /// Close temporary notebook and move its folder to Recycle Bin
+        /// Close and remove only this session's temporary notebook.
         /// </summary>
         public static void CleanUp()
         {

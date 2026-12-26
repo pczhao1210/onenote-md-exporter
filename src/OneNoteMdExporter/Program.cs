@@ -45,26 +45,44 @@ namespace alxnbl.OneNoteMdExporter
             public bool IgnoreErrors { get; set; }
         }
 
-        public static void Main(params string[] args)
+        public static int Main(params string[] args)
         {
             // Fix console encoding
             Console.OutputEncoding = System.Text.Encoding.UTF8;
 
             // Run main app code
-            Parser.Default.ParseArguments<Options>(args)
-                   .WithParsed(options =>
-                   {
-                       if (string.IsNullOrEmpty(options.NotebookName))
-                           options.SectionName = string.Empty;
-                       if (string.IsNullOrEmpty(options.SectionName))
-                           options.PageName = string.Empty;
-
-                       RunOptions(options);
-                   });
+            try
+            {
+                return Parser.Default.ParseArguments<Options>(args).MapResult(RunOptions,
+                    errors => errors.All(e => e is HelpRequestedError or VersionRequestedError) ? 0 : 1);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 5;
+            }
+            finally
+            {
+                if (!AppSettings.Debug && !AppSettings.KeepOneNoteTempFiles) TemporaryNotebook.CleanUp();
+                OneNoteApp.CleanUp();
+                Log.CloseAndFlush();
+            }
         }
 
-        private static void RunOptions(Options opts)
+        private static int RunOptions(Options opts)
         {
+            if ((opts.NoInput && ((!opts.AllNotebooks && string.IsNullOrWhiteSpace(opts.NotebookName)) || string.IsNullOrEmpty(opts.ExportFormat)))
+                || (!string.IsNullOrEmpty(opts.PageName) && string.IsNullOrEmpty(opts.SectionName))
+                || (!string.IsNullOrEmpty(opts.SectionName) && (opts.AllNotebooks || string.IsNullOrEmpty(opts.NotebookName))))
+            {
+                Console.Error.WriteLine("Invalid selection. Use -n NAME [-s SECTION [-p PAGE]] or --all-notebooks, and specify -f with --no-input.");
+                return 1;
+            }
             AppSettings.LoadAppSettings();
             AppSettings.Debug = opts.Debug;
 
@@ -73,11 +91,10 @@ namespace alxnbl.OneNoteMdExporter
 
             try
             {
-                AppDomain.CurrentDomain.ProcessExit += new EventHandler((_, _) => OneNoteApp.CleanUp());
                 OneNoteApp.RenewInstance();
                 Log.Debug("OneNote instance renewed successfully");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or PlatformNotSupportedException)
             {
                 Log.Error(Localizer.GetString("ErrorPreventToCommunicateWithOneNote"));
                 Log.Debug("Exception details: {Exception}", ex.ToString());
@@ -88,7 +105,7 @@ namespace alxnbl.OneNoteMdExporter
                     Console.ReadLine();
                 }
 
-                throw;
+                return 2;
             }
 
             WelcomeScreen(opts);
@@ -116,22 +133,21 @@ namespace alxnbl.OneNoteMdExporter
 
             if (notebookToProcess.Count == 0)
             {
-                Thread.Sleep(3000);
-                return;
+                return 1;
             }
 
             ExportFormat exportFormat = ExportFormatSelectionForm(opts.ExportFormat);
 
             if (exportFormat == ExportFormat.Undefined)
             {
-                Thread.Sleep(3000);
-                return;
+                return 1;
             }
 
             if (!opts.NoInput)
                 UpdateSettingsForm();
 
             var exportService = ExportServiceFactory.GetExportService(exportFormat);
+            var status = 0;
 
             foreach (Notebook notebook in notebookToProcess)
             {
@@ -140,7 +156,9 @@ namespace alxnbl.OneNoteMdExporter
                 Log.Information("***************************************");
 
                 var result = exportService.ExportNotebook(notebook, opts.SectionName, opts.PageName);
-
+                foreach (var issue in result.Issues) Log.Warning("{Issue}", issue);
+                if (!result.Complete)
+                    status = Math.Max(status, result.NoteBookExportErrorCode != null ? 5 : result.PagesOnError > 0 ? 3 : 4);
 
                 if (!string.IsNullOrEmpty(result.NoteBookExportErrorMessage))
                 {
@@ -157,7 +175,7 @@ namespace alxnbl.OneNoteMdExporter
                         Console.ReadLine();
                     }
                 }
-                else if (result.PagesOnError > 0)
+                else if (!result.Complete)
                 {
                     Log.Information("");
                     // Highlight error message
@@ -178,14 +196,8 @@ namespace alxnbl.OneNoteMdExporter
                     Log.Information(Localizer.GetString("ExportSuccessful"), Path.GetFullPath(notebook.ExportFolder));
                     Log.Information("");
                 }
+                if (!result.Complete && !opts.IgnoreErrors) break;
             }
-
-            if (!AppSettings.Debug && !AppSettings.KeepOneNoteTempFiles)
-            {
-                TemporaryNotebook.CleanUp();
-            }
-
-            OneNoteApp.CleanUp();
 
             if (!opts.NoInput)
             {
@@ -195,6 +207,7 @@ namespace alxnbl.OneNoteMdExporter
                 Log.Information(Localizer.GetString("EndOfExport"));
                 Console.ReadLine();
             }
+            return status;
         }
 
         private static void UpdateSettingsForm()
@@ -207,9 +220,10 @@ namespace alxnbl.OneNoteMdExporter
             {
                 var process = new Process();
                 process.StartInfo.FileName = "notepad.exe";
-                process.StartInfo.Arguments = Path.GetFullPath("appSettings.json");
+                process.StartInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "appSettings.json"));
                 process.Start();
                 process.WaitForExit();
+                AppSettings.LoadAppSettings();
             }
         }
 
@@ -258,7 +272,7 @@ namespace alxnbl.OneNoteMdExporter
                 Console.CursorTop -= 2;
                 Console.WriteLine("1\n");
             }
-            else if (!Enum.TryParse(optsExportFormat, true, out exportFormat))
+            else if (!Enum.TryParse(optsExportFormat, true, out exportFormat) || !Enum.IsDefined(exportFormat))
             {
                 Log.Information(Localizer.GetString("BadInput"));
                 return ExportFormat.Undefined;

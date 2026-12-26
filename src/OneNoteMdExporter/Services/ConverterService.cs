@@ -29,11 +29,9 @@ namespace alxnbl.OneNoteMdExporter.Services
                 Directory.Delete(tmpDir, true);
             Directory.CreateDirectory(tmpDir);
 
-            var pandocPath = @"pandoc\pandoc.exe";
-            if (!File.Exists(pandocPath))
-                pandocPath = "pandoc.exe";
-
-            var mdFilePath = Path.Combine(tmpDir, page.TitleWithNoInvalidChars(AppSettings.MdMaxFileLength) + ".md");
+            var pandocPath = Path.Combine(AppContext.BaseDirectory, "pandoc", "pandoc.exe");
+            if (!File.Exists(pandocPath)) pandocPath = OperatingSystem.IsWindows() ? "pandoc.exe" : "pandoc";
+            var mdFilePath = Path.Combine(tmpDir, "page.md");
  
             var arguments = $"\"{Path.GetFullPath(inputFilePath)}\" " +
                             $"--to={AppSettings.PanDocMarkdownFormat} " +
@@ -97,6 +95,7 @@ namespace alxnbl.OneNoteMdExporter.Services
                 if (exeProcess.ExitCode == 0)
                 {
                     Log.Debug($"{page.Id} : Pandoc success");
+                    if (!string.IsNullOrWhiteSpace(standardError)) page.Warn($"Pandoc: {standardError.Trim()}");
 
 
                     if (AppSettings.Debug)
@@ -127,7 +126,30 @@ namespace alxnbl.OneNoteMdExporter.Services
         /// </summary>
         /// <param name="page">Section page</param>
         /// <param name="mdFileContent"></param>
-        public static void PageMdPostConversion(ref string mdFileContent)
+        public static void PageMdPostConversion(ref string mdFileContent, string title)
+        {
+            if (AppSettings.PostProcessingRemoveOneNoteHeader && !string.IsNullOrWhiteSpace(title))
+            {
+                var header = @"\A" + Regex.Escape(title) +
+                    @"[ \t]*(?:\r?\n){1,2}(?=[^\r\n]*\d{4})[^\r\n]+(?:\r?\n){1,2}\d{1,2}:\d{2}(?: [AP]M)?[ \t]*(?:\r?\n|$)";
+                mdFileContent = Regex.Replace(mdFileContent, header, "");
+            }
+            mdFileContent = OutsideCode(mdFileContent, ProcessText);
+        }
+
+        internal static string OutsideCode(string markdown, Func<string, string> transform)
+        {
+            var output = new System.Text.StringBuilder();
+            var start = 0;
+            foreach (Match block in Regex.Matches(markdown, @"(?ms)^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\k<fence>[ \t]*\r?$|\z)|(?<ticks>`+)[^\r\n]*?\k<ticks>"))
+            {
+                output.Append(transform(markdown[start..block.Index])).Append(block.Value);
+                start = block.Index + block.Length;
+            }
+            return output.Append(transform(markdown[start..])).ToString();
+        }
+
+        private static string ProcessText(string mdFileContent)
         {
             if (AppSettings.DeduplicateLinebreaks)
             {
@@ -148,17 +170,12 @@ namespace alxnbl.OneNoteMdExporter.Services
                 mdFileContent = MaxTwoLineBreaksInARow(mdFileContent);
             }
 
-            if (AppSettings.PostProcessingRemoveOneNoteHeader)
-            {
-                mdFileContent = RemoveOneNoteHeader(mdFileContent);
-            }
-
             if (AppSettings.UseHtmlStyling)
                 mdFileContent = UnEscapeStylingSpan(mdFileContent);
 
             mdFileContent = InsertMdHighlight(mdFileContent);
 
-            mdFileContent = InsertMdTodoMarks(mdFileContent);
+            return InsertMdTodoMarks(mdFileContent);
         }
 
         private static string InsertMdTodoMarks(string mdFileContent)
@@ -167,20 +184,8 @@ namespace alxnbl.OneNoteMdExporter.Services
            
         }
 
-        private static string RemoveOneNoteHeader(string pageTxt)
-        {
-            var pageTxtModified = Regex.Replace(pageTxt, @"^.+(\n|\r|\r\n){1,2}.+(\n|\r|\r\n){1,2}\d{2}:\d{2}\s+", "");
-
-            return pageTxtModified;
-        }
-
         private static string RemoveUTF8NonBreakingSpace(string pageTxt)
-        {
-            // Max 2 consecutive linebreaks
-            var pageTxtModified = Regex.Replace(pageTxt, @"(\xa0|\xc2|\xc2\xa0)", string.Empty);
-
-            return pageTxtModified;
-        }
+            => pageTxt.Replace('\u00a0', ' ');
 
         private static string RemoveHtmlCommentBlocks(string pageTxt)
         {

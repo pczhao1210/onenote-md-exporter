@@ -70,59 +70,19 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         /// <param name="attachment"></param>
         /// <returns></returns>
         protected override string GetAttachmentMdReference(Attachement attachment)
-            => Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(attachment.ParentPage)), GetAttachmentFilePath(attachment)).Replace("\\", "/");
+            => EncodePath(Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(attachment.ParentPage)), GetAttachmentFilePath(attachment)));
 
-        public override NotebookExportResult ExportNotebookInTargetFormat(Notebook notebook, string sectionNameFilter = "", string pageNameFilter = "")
+        internal override void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages)
         {
-            var result = new NotebookExportResult();
-
-            // Get all sections and section groups, or the one specified in parameter if any
-            var sections = notebook.GetSections().Where(s => string.IsNullOrEmpty(sectionNameFilter) || s.Title == sectionNameFilter).ToList();
-
-            Log.Information(String.Format(Localizer.GetString("FoundXSections"), sections.Count));
-
-            // Phase 1: Build complete tree and collect metadata
-            Log.Information(Localizer.GetString("NotebookProcessingStartingPhase1"));
-            var allPages = new List<Page>();
-            
-            // Export each section
-            int cmptSect = 0;
-            foreach (Section section in sections)
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var page in sections.SelectMany(section => section.Childs.OfType<Page>()))
             {
-                Log.Information($"- {Localizer.GetString("Section")} ({++cmptSect}/{sections.Count}) :  {section.GetPath(AppSettings.MdMaxFileLength)}\\{section.Title}");
-
-                if (section.IsSectionGroup)
-                    throw new InvalidOperationException("Cannot call ExportSection on section group with MdExport");
-
-                // Get pages list and collect metadata
-                var pages = OneNoteApp.Instance.FillSectionPages(section).Where(p => string.IsNullOrEmpty(pageNameFilter) || p.Title == pageNameFilter).ToList();
-                allPages.AddRange(pages);
+                var path = GetPageMdFilePath(page);
+                var unique = path;
+                for (var i = 1; !used.Add(unique); i++)
+                    unique = $"{Path.ChangeExtension(path, null)}-{i}.md";
+                page.OverridePageFilePath = unique;
             }
-
-            // Phase 2: Export content and convert to markdown
-            Log.Information("\n" + Localizer.GetString("NotebookProcessingStartingPhase2"));
-            int cmptPage = 0;
-            foreach (Page page in allPages)
-            {
-                if (!RenewOneNoteConnectionIfNeeded(cmptPage))
-                {
-                    result.PagesOnError += allPages.Count - cmptPage;
-                    break;
-                }
-
-                Log.Information($"- {Localizer.GetString("Page")} {++cmptPage}/{allPages.Count} : {page.Parent.Title} / {page.TitleWithPageLevelTabulation}");
-                var success = ExportPage(page);
-
-                if (!success) result.PagesOnError++;
-                if (OneNoteApp.Instance == null)
-                {
-                    result.PagesOnError += allPages.Count - cmptPage;
-                    Log.Error("Stopping the notebook export because the OneNote connection is unavailable.");
-                    break;
-                }
-            }
-
-            return result;
         }
 
         protected override void WritePageMdFile(Page page, string pageMd)
@@ -153,23 +113,22 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return res;
         }
 
-        protected override string GetPageWikilink(string linkText, string mdFilePath, string pageId)
+        protected override string GetPageWikilink(Page source, Page target, string linkText)
         {
-            var normalizedPath = mdFilePath.Replace('\\', '/');
-
             if (AppSettings.OneNoteLinksHandling == OneNoteLinksHandlingEnum.ConvertToWikilink)
             {
-                // For Wikilinks, we use the format [[MdFilePath]] or [[MdFilePath|Display Text]]
+                var relative = Path.GetRelativePath(source.GetNotebook().ExportFolder, GetPageMdFilePath(target));
+                var normalizedPath = Path.ChangeExtension(relative, null).Replace('\\', '/');
                 return normalizedPath == linkText ?
                     $"[[{normalizedPath}]]" :
                     $"[[{normalizedPath}|{linkText}]]";
             }
-            else // ConvertToMarkdown
-            {
-                normalizedPath = normalizedPath.Replace(" ", "%20");
-                return $"[{linkText}]({normalizedPath}.md)";
-            }
+            var path = Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(source)), GetPageMdFilePath(target));
+            return $"[{linkText}]({EncodePath(path)})";
         }
+
+        private static string EncodePath(string path)
+            => string.Join("/", path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
 
         private static string AddFrontMatterHeader(Page page, string pageMd)
         {

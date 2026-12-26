@@ -8,6 +8,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Xml.Linq;
+using alxnbl.OneNoteMdExporter.Services;
 
 namespace alxnbl.OneNoteMdExporter.IntTests
 {
@@ -27,7 +29,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             notebook = new Notebook
             {
                 Title = Path.GetFileName(testRoot),
-                ExportFolder = testRoot
+                ExportFolder = testRoot,
+                TempFolder = testRoot
             };
             var section = new Section(notebook) { Title = "Section" };
             notebook.Childs.Add(section);
@@ -51,7 +54,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                 Directory.Delete(exporterTempRoot, true);
         }
 
-        [Test]
+        [Test, Platform("Win")]
         public void ExtractImagesToResourceFolder_HandlesMarkdownAndHtmlImages()
         {
             var pandocMediaFolder = Path.Combine(Path.GetTempPath(), notebook.Title, "pandoc", "media");
@@ -74,6 +77,70 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void MissingImage_RecoversOriginalAndKeepsFailureVisible()
+        {
+            var service = new JoplinExportService();
+            var body = "text ![missing](media/not-found.png)";
+            Assert.That(service.ExtractImagesToResourceFolder(page, ref body), Is.False);
+            var image = XElement.Parse("<Image format='png'><Data>AQID</Data></Image>");
+            service.RecoverOriginalImages(page, [image], ref body);
+            service.ExportPageAttachments(page, ref body);
+            var id = page.ImageAttachements.Single().Id;
+            Assert.That(body, Does.Contain($"![OneNote original](:/{id})"));
+            Assert.That(File.ReadAllBytes(Path.Combine(testRoot, "resources", id + ".png")), Is.EqualTo(new byte[] { 1, 2, 3 }));
+            Assert.That(File.ReadAllText(Path.Combine(testRoot, id + ".md")), Does.Contain("type_: 4"));
+            Assert.That(page.Issues, Is.Not.Empty);
+        }
+
+        [Test]
+        public void MissingCacheAndEscapedFileName_PreserveOtherContent()
+        {
+            Directory.CreateDirectory(testRoot);
+            var source = Path.Combine(testRoot, "cache.bin");
+            File.WriteAllText(source, "attachment");
+            var xml = new XElement("Page", new XElement("InsertedFile", new XAttribute("preferredName", "absent")),
+                new XElement("InsertedFile", new XAttribute("pathCache", source + ".missing")),
+                new XElement("InsertedFile", new XAttribute("preferredName", "file[1].txt"), new XAttribute("pathCache", source)));
+            ExportServiceBase.ProcessPageAttachments("", page, xml);
+            var body = @"text \<\<file\[1\].txt\>\>";
+            new MdExportService().ExportPageAttachments(page, ref body);
+            Assert.That(body, Does.StartWith(@"text [file\[1\].txt]("));
+            Assert.That(page.Issues, Has.Count.EqualTo(2));
+            Assert.That(page.FileAttachements, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void PageDiscovery_RetainsFullTitleAndResetsSubpageCursor()
+        {
+            var longTitle = new string('A', 80);
+            var section = (Section)page.Parent;
+            var pages = OneNoteExtensions.ReadPages(section, XElement.Parse(
+                $"<Section><Page name='A' pageLevel='1'/><Page name='B' pageLevel='2'/><Page name='{longTitle}' pageLevel='1'/><Page name='D' pageLevel='3'/></Section>"));
+            Assert.That(pages[3].ParentPage.Title, Is.EqualTo(longTitle));
+            Assert.That(pages[2].TitleWithNoInvalidChars(50), Has.Length.EqualTo(50));
+        }
+
+        [Test]
+        public void InternalLinks_ResolveEncodedIdsAndRetainUnresolvedTargets()
+        {
+            var translator = new OneNoteLinkTranslatorService();
+            translator.Register(page, "onenote:#test&page-id={ABC}");
+            var converted = translator.Convert(page, "[A](onenote:#x&page-id=%7Babc%7D) [B](onenote:#y)",
+                (_, target, _) => target.Title);
+            Assert.That(converted, Is.EqualTo("Page [B](onenote:#y)"));
+            Assert.That(page.Issues, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void PostProcessing_PreservesTimeLikeBodyAndCode()
+        {
+            var content = "Title\n\nBody\n\n12:30 meeting\n\n10\u00a0kg Âge\n\n```\n> output\n\nend\n```";
+            var expected = content.Replace('\u00a0', ' ');
+            ConverterService.PageMdPostConversion(ref content, "Title");
+            Assert.That(content, Is.EqualTo(expected));
+        }
+
+        [Test]
         public void ExtractImagesToResourceFolder_LeavesMissingReferenceAndReportsFailure()
         {
             var markdown = "![Missing](media/missing.png)";
@@ -86,7 +153,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(page.ImageAttachements, Is.Empty);
         }
 
-        [Test]
+        [Test, Platform("Win")]
         public void ExtractImagesToResourceFolder_DoesNotReadOrDeleteOutsidePandocFolder()
         {
             Directory.CreateDirectory(testRoot);
@@ -102,7 +169,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(page.ImageAttachements, Is.Empty);
         }
 
-        [Test]
+        [Test, Platform("Win")]
         public void ImageValidation_ReportsBlankRasterImage()
         {
             Directory.CreateDirectory(testRoot);
@@ -239,9 +306,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             protected override void WritePageMdFile(Page value, string pageMd) { }
             protected override void FinalizeExportPageAttachments(Page value, Attachement attachment) { }
             protected override string FinalizePageMdPostProcessing(Page value, string md) => md;
-            protected override string GetPageWikilink(string linkText, string mdFilePath, string pageId) => linkText;
-            public override NotebookExportResult ExportNotebookInTargetFormat(Notebook value, string sectionNameFilter = "", string pageNameFilter = "")
-                => new();
+            protected override string GetPageWikilink(Page source, Page target, string linkText) => linkText;
+            internal override void PrepareStructure(Notebook notebook, System.Collections.Generic.List<Section> sections, System.Collections.Generic.List<Page> pages) { }
 
             protected override void CleanupExportPageAttachmentArtifacts(Page value, Attachement attachment)
                 => TryDeleteExportArtifact(MetadataPath(attachment), value);

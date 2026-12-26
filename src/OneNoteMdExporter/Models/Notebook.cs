@@ -19,6 +19,8 @@ namespace alxnbl.OneNoteMdExporter.Models
         /// The target folder where to export the notebook
         /// </summary>
         public string ExportFolder { get; set; }
+        internal string TempFolder { get; set; }
+        internal string SessionFolder => System.IO.Path.GetDirectoryName(ExportFolder);
 
         public IList<Attachement> GetAllAttachments()
         {

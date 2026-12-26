@@ -27,6 +27,20 @@ The tool is easy to install and use, and can produce better results than other O
 
 Command line is supported, run `OneNoteMdExporter.exe --help` for instructions.
 
+### Before importing
+
+Sync OneNote, download all files and images, unlock protected sections and keep a separate backup.
+Every run creates a unique session. Import **only `output/`**. Check `export-summary.json` next to it:
+`Complete: false` means review the listed issues before importing. A missing attachment no longer
+discards the note. When image conversion fails or fewer references are found than OneNote images,
+available originals are appended separately rather than guessed into the wrong positions.
+Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
+
+For automation, use `--no-input -n "Notebook" -f 1` (or `--all-notebooks` instead of `-n`).
+Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failure,
+3 page errors, 4 incomplete selection/validation, 5 interrupted notebook or I/O failure.
+`--ignore-errors` continues with later notebooks without masking failures.
+
 # Export formats supported
 
 ## Markdown
@@ -78,7 +92,7 @@ Command line is supported, run `OneNoteMdExporter.exe --help` for instructions.
 | Page hierarchy | ✅ Page prefix or folder prefix | ✅ |
 | Notebook internal link (onenote://) | ✅ * | ✅ *
 
-\* Cross-notebooks links and links to sections are removed
+\* Unresolved links are retained as OneNote links and reported, unless removal is explicitly requested.
 ___
 ___
 
@@ -141,10 +155,11 @@ Pandoc is released under the following licence terms, full licence details can b
 
 # Build sources
 
-* Install DotNet 10 : https://dotnet.microsoft.com/download/dotnet/8.0
+* Install DotNet 10 : https://dotnet.microsoft.com/download/dotnet/10.0
 * Clone this repository
 * Extract `pandoc.exe` from `pandoc-<Version>-windows-x86_64.zip` from `/src/OneNoteMdExporter/pandoc/` folder
-* Build using Visual Studio 2019 or MSBUILD.exe (`dotnet build` do not currently support COMReference : https://aka.ms/msbuild/MSB4803) 
+* Run `dotnet build src/OneNoteMdExporter.sln`. The .NET SDK uses the packaged OneNote interop assembly.
+* Run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"` without Office. Raster decoding tests require Windows.
 
 # Contribute
 

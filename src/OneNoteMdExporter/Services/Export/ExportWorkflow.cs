@@ -125,8 +125,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 result.PagesOnError++;
                 result.Issues.AddRange(page.Issues.Select(issue => $"{page.OneNoteId} ({page.Title}): {issue}"));
             }
+            ValidateOutput(notebook, result);
         }
 
+        internal virtual void ValidateOutput(Notebook notebook, NotebookExportResult result) { }
         internal abstract void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages);
     }
 }

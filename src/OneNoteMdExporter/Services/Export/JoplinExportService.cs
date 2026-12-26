@@ -1,14 +1,11 @@
-﻿using alxnbl.OneNoteMdExporter.Helpers;
-using alxnbl.OneNoteMdExporter.Infrastructure;
+﻿using alxnbl.OneNoteMdExporter.Infrastructure;
 using alxnbl.OneNoteMdExporter.Models;
-using Serilog;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace alxnbl.OneNoteMdExporter.Services.Export
 {
@@ -41,7 +38,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         protected override string GetAttachmentFilePath(Attachement attachment)
             => Path.Combine(
                 GetResourceFolderPath(attachment.ParentPage),
-                attachment.Id + Path.GetExtension(attachment.FriendlyFileName).ToLowerInvariant());
+                attachment.Id + (string.IsNullOrEmpty(Path.GetExtension(attachment.FriendlyFileName))
+                    ? ".bin" : Path.GetExtension(attachment.FriendlyFileName).ToLowerInvariant()));
 
         protected override string GetAttachmentMdReference(Attachement attachment)
             => $":/{attachment.Id}";
@@ -60,12 +58,24 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
         internal override void PrepareStructure(Notebook notebook, List<Section> sections, List<Page> pages)
         {
-            foreach (var section in notebook.GetSections(true))
-                WriteSectionNodeMdFile(section);
+            Directory.CreateDirectory(Path.Combine(notebook.ExportFolder, JoplinResourceFolderName));
+            var folders = new HashSet<Node> { notebook };
+            foreach (var section in sections)
+                for (Node node = section; node != null && folders.Add(node); node = node.Parent) { }
+            foreach (var folder in folders) WriteSectionNodeMdFile(folder);
             if (AppSettings.ProcessingOfPageHierarchy == PageHierarchyEnum.HierarchyAsFolderTree)
+            {
+                var required = new HashSet<Page>();
                 foreach (var page in pages)
-                    MovePageHierarchyInADedicatedNotebook(page);
+                    for (var parent = page.ParentPage; parent != null; parent = parent.ParentPage)
+                        required.Add(parent);
+                foreach (var parent in required.OrderBy(p => p.PageLevel))
+                    MovePageHierarchyInADedicatedNotebook(parent);
+            }
         }
+
+        internal override void ValidateOutput(Notebook notebook, NotebookExportResult result)
+            => JoplinRawValidator.Validate(notebook.ExportFolder, result);
 
         /// <summary>
         /// Create the joplin md file of the notebook, section group or section
@@ -158,14 +168,14 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
             if (node is Page page && AppSettings.ProcessingOfPageHierarchy == PageHierarchyEnum.HierarchyAsPageTitlePrefix)
             {
-                sb.Append($"{page.TitleWithPageLevelTabulation}{Environment.NewLine}{Environment.NewLine}");
+                sb.Append($"{SanitizeJoplinTitle(page.TitleWithPageLevelTabulation)}\n\n");
             }
             else
             {
-                sb.Append($"{node.Title}{Environment.NewLine}{Environment.NewLine}");
+                sb.Append($"{SanitizeJoplinTitle(node.Title)}\n\n");
             }
 
-            sb.Append($"{mdFileContent}{Environment.NewLine}");
+            sb.Append($"{mdFileContent}\n");
 
             var data = new Dictionary<string, string>
             {
@@ -191,7 +201,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 data["latitude"] = "0.00000000";
                 data["longitude"] = "0.00000000";
                 data["altitude"] = "0.0000";
-                data["author"] = "";
+                data["author"] = SanitizeJoplinTitle(page2.Author ?? "");
                 data["source_url"] = "";
                 data["is_todo"] = "0";
                 data["todo_due"] = "0";
@@ -199,7 +209,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 data["source"] = "onenote";
                 data["source_application"] = "OneNoteMdExporter";
                 data["application_data"] = "";
-                data["order"] = (100000000 - page2.PageSectionOrder * 100000).ToString(); // TODO: replace by the same algorithm used in Joplin to affect page order
+                data["order"] = ((int.MaxValue - (long)page2.PageSectionOrder) * 1000).ToString(CultureInfo.InvariantCulture);
                 data["markup_language"] = "1";
                 data["conflict_original_id"] = "";
                 data["is_locked"] = "0";
@@ -214,7 +224,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
             foreach (var metadata in data)
             {
-                sb.Append($"{Environment.NewLine}{metadata.Key}: {metadata.Value}");
+                sb.Append($"\n{metadata.Key}: {metadata.Value}");
             }
 
             mdFileContent = sb.ToString();

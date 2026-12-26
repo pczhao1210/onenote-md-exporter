@@ -4,6 +4,7 @@
     {
         Undefined = 0,
         Markdown = 1,
-        JoplinMdFolder = 2
+        JoplinMdFolder = 2,
+        GenericMarkdown = 3
     }
 }

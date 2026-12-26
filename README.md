@@ -14,7 +14,7 @@ The tool is easy to install and use, and can produce better results than other O
 
 # Getting started
 
-1. Download the last release of OneNoteMdExporter from the [Releases page](https://github.com/alxnbl/onenote-md-exporter/releases)
+1. Download the last release of OneNoteMdExporter from the [Releases page](https://github.com/pczhao1210/onenote-md-exporter/releases)
 2. Extract the content of the Zip archive
 3. Launch OneNote and be sure that notebooks to export are loaded
 4. Export your notebooks :
@@ -42,6 +42,12 @@ Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failu
 `--ignore-errors` continues with later notebooks without masking failures.
 
 # Export formats supported
+
+| Option | Import procedure |
+| --- | --- |
+| `-f 1` (default) | Obsidian: open the entire `output/` directory as a vault. Do not move just the notebook folder: the default resources directory is its sibling. |
+| `-f 2` | Joplin: import `output/` using **RAW - Joplin Export Directory**, not Markdown import. |
+| `-f 3` | Other Markdown tools: copy the whole `output/` tree. Page links are URL-encoded relative paths, not Wikilinks. OneNote color styling is disabled; complex tables can still require HTML. |
 
 ## Markdown
 
@@ -159,7 +165,7 @@ Pandoc is released under the following licence terms, full licence details can b
 * Clone this repository
 * Extract `pandoc.exe` from `pandoc-<Version>-windows-x86_64.zip` from `/src/OneNoteMdExporter/pandoc/` folder
 * Run `dotnet build src/OneNoteMdExporter.sln`. The .NET SDK uses the packaged OneNote interop assembly.
-* Run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"` without Office. Raster decoding tests require Windows.
+* Run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"` with Pandoc on PATH, without Office. Raster decoding tests require Windows.
 
 # Contribute
 

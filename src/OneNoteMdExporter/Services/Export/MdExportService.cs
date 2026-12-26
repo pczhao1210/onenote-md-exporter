@@ -1,7 +1,6 @@
 ﻿using alxnbl.OneNoteMdExporter.Helpers;
 using alxnbl.OneNoteMdExporter.Infrastructure;
 using alxnbl.OneNoteMdExporter.Models;
-using Serilog;
 using System;
 using System.IO;
 using System.Linq;
@@ -15,9 +14,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     /// <summary>
     /// Markdown exporter Service
     /// </summary>
-    public class MdExportService : ExportServiceBase
+    public class MdExportService(bool portable = false) : ExportServiceBase
     {
-        protected override string ExportFormatCode { get; } = "md";
+        protected override string ExportFormatCode => portable ? "markdown" : "md";
+        protected override bool UseHtmlStyling => !portable && base.UseHtmlStyling;
 
         protected override string GetResourceFolderPath(Page page)
         {
@@ -115,9 +115,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
         protected override string GetPageWikilink(Page source, Page target, string linkText)
         {
-            if (AppSettings.OneNoteLinksHandling == OneNoteLinksHandlingEnum.ConvertToWikilink)
+            var relative = Path.GetRelativePath(source.GetNotebook().ExportFolder, GetPageMdFilePath(target));
+            if (!portable && AppSettings.OneNoteLinksHandling == OneNoteLinksHandlingEnum.ConvertToWikilink
+                && relative.IndexOfAny(['#', '^', '[', ']', '%']) < 0 && linkText.IndexOfAny(['|', '[', ']']) < 0)
             {
-                var relative = Path.GetRelativePath(source.GetNotebook().ExportFolder, GetPageMdFilePath(target));
                 var normalizedPath = Path.ChangeExtension(relative, null).Replace('\\', '/');
                 return normalizedPath == linkText ?
                     $"[[{normalizedPath}]]" :

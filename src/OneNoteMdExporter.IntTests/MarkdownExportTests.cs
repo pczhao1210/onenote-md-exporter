@@ -15,19 +15,12 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         [Test]
         public override void Image_SimpleImage()
         {
-            var res = TestHelper.RunExporter("1", "TestBloc", "Image", "Simple image");
-
-
-            // http://regexstorm.net/tester
-            string regexImgAttributes = "!\\[.*\\]\\((?<path>\\.\\./_resources/)(?<filename>.*)\\)";
-
-            MatchCollection matchs = Regex.Matches(res.exportResult, regexImgAttributes, RegexOptions.IgnoreCase);
-
-            var folderPath = matchs[0].Groups["path"].Value;
-            var fileName = matchs[0].Groups["filename"].Value;
-
-            Assert.That(folderPath, Is.EqualTo("../_resources/"));
-            Assert.That(File.Exists(Path.Combine("TestBloc", "Image", folderPath + fileName)));
+            var res = TestHelper.RunExporter(Work, "1", "TestBloc", "Image", "Simple image");
+            Assert.That(res.exitCode, Is.Zero, res.output);
+            var file = Path.Combine(res.folder, "TestBloc", "Image", "Simple image.md");
+            var match = Regex.Match(File.ReadAllText(file), @"!\[.*?\]\(([^)]+)\)");
+            Assert.That(match.Success, Is.True);
+            Assert.That(File.Exists(Path.Combine(Path.GetDirectoryName(file), match.Groups[1].Value)), Is.True);
         }
     }
 }

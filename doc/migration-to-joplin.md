@@ -13,7 +13,7 @@ One of the objectives of this tool it to offer the most simple and lossless solu
 | Note metadata | ✅ | ✅ |
 | Image  | ✅ | ✅ |
 | Table  | ✅ | ✅ |
-| Table with nested image  | 🟠 Html table, image lost | ✅ Markdown |
+| Table with nested image  | HTML table with Joplin resource links | ✅ Markdown |
 | Page Header | ✅ Note title and date removed from beginning of pages | 🟠 Note title in both Joplin note title and md file |
 | Page Footer | ✅ No footer | 🟠 "Created by OneNote" |
 | Mark (\<mark\>)  | 🔴 | 🔴 |
@@ -23,7 +23,7 @@ One of the objectives of this tool it to offer the most simple and lossless solu
 | Formula  | ? | ? |
 | Revision history | 🔴 Lost | 🔴 Lost |
 | Password protected sections | 🔴 Lost | 🔴 Lost |
-| Notebook internal link | 🔴 onenote:// url | 🔴 onenote:// url |
+| Notebook internal link | Joplin IDs for exported pages; unresolved links reported | 🔴 onenote:// url |
 
 (\*1) : setting `ProcessingOfPageHierarchy = HierarchyAsFolderTree` (default)<br />
 (\*2) : setting `ProcessingOfPageHierarchy = HierarchyAsPageTitlePrefix`
@@ -31,6 +31,7 @@ One of the objectives of this tool it to offer the most simple and lossless solu
 # User guide
 
 1. Export your notebook as described in [Readme](/README.md) by choosing `Joplin Raw Directory` format
-2. Note the location of the export folder
+2. Check `export-summary.json` and resolve any issues. The exporter checks item metadata, parent folders, resource sizes and links. Only `output/` contains importable data.
 3. Launch a current Joplin release, click File > Import > "RAW - Joplin Export Directory" and select the export folder location
 4. Wait for the import to finish before enabling synchronisation. For a replacement migration, use a new Joplin profile or an empty sync target so old resources cannot be mixed with the new import.
+5. Check the root notebook, nested sections, custom page ordering, images (including tables), and attachments before enabling sync. RAW import assigns new IDs; importing the same export again is not an incremental update.

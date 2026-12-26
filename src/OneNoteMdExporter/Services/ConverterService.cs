@@ -126,7 +126,7 @@ namespace alxnbl.OneNoteMdExporter.Services
         /// </summary>
         /// <param name="page">Section page</param>
         /// <param name="mdFileContent"></param>
-        public static void PageMdPostConversion(ref string mdFileContent, string title)
+        public static void PageMdPostConversion(ref string mdFileContent, string title, bool useHtmlStyling = true)
         {
             if (AppSettings.PostProcessingRemoveOneNoteHeader && !string.IsNullOrWhiteSpace(title))
             {
@@ -134,7 +134,7 @@ namespace alxnbl.OneNoteMdExporter.Services
                     @"[ \t]*(?:\r?\n){1,2}(?=[^\r\n]*\d{4})[^\r\n]+(?:\r?\n){1,2}\d{1,2}:\d{2}(?: [AP]M)?[ \t]*(?:\r?\n|$)";
                 mdFileContent = Regex.Replace(mdFileContent, header, "");
             }
-            mdFileContent = OutsideCode(mdFileContent, ProcessText);
+            mdFileContent = OutsideCode(mdFileContent, text => ProcessText(text, useHtmlStyling));
         }
 
         internal static string OutsideCode(string markdown, Func<string, string> transform)
@@ -149,7 +149,7 @@ namespace alxnbl.OneNoteMdExporter.Services
             return output.Append(transform(markdown[start..])).ToString();
         }
 
-        private static string ProcessText(string mdFileContent)
+        private static string ProcessText(string mdFileContent, bool useHtmlStyling)
         {
             if (AppSettings.DeduplicateLinebreaks)
             {
@@ -170,7 +170,7 @@ namespace alxnbl.OneNoteMdExporter.Services
                 mdFileContent = MaxTwoLineBreaksInARow(mdFileContent);
             }
 
-            if (AppSettings.UseHtmlStyling)
+            if (useHtmlStyling)
                 mdFileContent = UnEscapeStylingSpan(mdFileContent);
 
             mdFileContent = InsertMdHighlight(mdFileContent);

@@ -40,6 +40,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             RegexOptions.Compiled);
 
         protected abstract string ExportFormatCode { get; }
+        protected virtual bool UseHtmlStyling => AppSettings.UseHtmlStyling;
 
         /// <summary>
         /// Return location in the export folder of an attachment file
@@ -143,7 +144,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     File.WriteAllText(mdPanDocFilePath, pageMd);
                 }
 
-                ConverterService.PageMdPostConversion(ref pageMd, page.Title);
+                ConverterService.PageMdPostConversion(ref pageMd, page.Title, UseHtmlStyling);
                 if (!ExtractImagesToResourceFolder(page, ref pageMd) || page.ImageReferences < images.Count)
                     RecoverOriginalImages(page, images, ref pageMd);
 
@@ -304,7 +305,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             /// Add horizontal bar before text blocks
             AddHorizontalBarBeforeTextblocks(xmlPageContent, ns);
 
-            if (AppSettings.UseHtmlStyling) /// Keep HTML highlighting (using span elements)
+            if (UseHtmlStyling)
             {
                 // Escape HTML span elements for style attributes not handled by pandoc / not supported by markdown
                 EscapeStylingSpan(xmlPageContent, ns);
@@ -807,9 +808,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 if (keepHtml)
                 {
-                    return match.Value
-                        .Remove(sourceGroup.Index, sourceGroup.Length)
-                        .Insert(sourceGroup.Index, WebUtility.HtmlEncode(attachmentReference));
+                    return match.Value.Remove(sourceMatch.Index, sourceMatch.Length)
+                        .Insert(sourceMatch.Index, $"src=\"{WebUtility.HtmlEncode(attachmentReference)}\"");
                 }
 
                 var altMatch = HtmlImageAltRegex.Match(match.Value);

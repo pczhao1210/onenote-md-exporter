@@ -9,6 +9,7 @@ namespace alxnbl.OneNoteMdExporter.Infrastructure
         public static IExportService GetExportService(ExportFormat exportFormat) => exportFormat switch
         {
             ExportFormat.Markdown => new MdExportService(),
+            ExportFormat.GenericMarkdown => new MdExportService(portable: true),
             ExportFormat.JoplinMdFolder => new JoplinExportService(),
             _ => throw new NotImplementedException(),
         };

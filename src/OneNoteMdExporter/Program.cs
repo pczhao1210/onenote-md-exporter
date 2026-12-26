@@ -23,7 +23,7 @@ namespace alxnbl.OneNoteMdExporter
             [Option('n', "notebook", Required = false, HelpText = "The name of the notebook to export")]
             public string NotebookName { get; set; }
 
-            [Option('f', "format", Required = false, HelpText = "The format of export : 1 for Markdown folder ; 2 for Joplin folder")]
+            [Option('f', "format", Required = false, HelpText = "1: Obsidian Markdown; 2: Joplin RAW; 3: portable Markdown")]
             public string ExportFormat { get; set; }
 
             [Option('s', "section", Required = false, HelpText = "The name of the section to export, apply only if notebook parameter used")]
@@ -257,6 +257,7 @@ namespace alxnbl.OneNoteMdExporter
                 Log.Information(Localizer.GetString("ChooseExportFormat"));
                 Log.Information(Localizer.GetString("ChooseExportFormat1"));
                 Log.Information(Localizer.GetString("ChooseExportFormat2"));
+                Log.Information(Localizer.GetString("ChooseExportFormat3"));
 
                 optsExportFormat = Console.ReadLine();
 

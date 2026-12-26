@@ -1,50 +1,29 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Text;
+using System.Linq;
 
 namespace alxnbl.OneNoteMdExporter.IntTests.Helpers
 {
     public static class TestHelper
     {
-        public static (string output, int exitCode, string exportResult) RunExporter(string format, string notebook, string section, string page)
+        public static (string output, int exitCode, string folder) RunExporter(string work, string format, string notebook, string section, string page)
         {
-            string args = $"-f \"{format}\" -n \"{notebook}\" -s \"{section}\" -p \"{page}\" --no-input";
-
             var startInfo = new ProcessStartInfo
             {
-                FileName = "OneNoteMdExporter.exe",
-                Arguments = args,
+                FileName = Path.Combine(AppContext.BaseDirectory, "OneNoteMdExporter.exe"),
+                WorkingDirectory = work,
+                ArgumentList = { "-f", format, "-n", notebook, "-s", section, "-p", page, "--no-input" },
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
 
-            string output = string.Empty;
-
-            using (Process exeProcess = Process.Start(startInfo))
-            {
-                exeProcess.WaitForExit();
-
-                if (exeProcess.ExitCode != 0)
-                {
-                    output = exeProcess.StandardError.ReadToEnd();
-                }
-                else
-                {
-                    output = exeProcess.StandardOutput.ReadToEnd();
-                }
-
-                string exportResult = format == "1" ? TestHelper.GetMdExportResult(notebook, section, page) : "";
-
-                return (output, exeProcess.ExitCode, exportResult);
-            }
-
-        }
-
-        public static string GetMdExportResult(string notebook, string section, string page)
-        {
-            return File.ReadAllText(Path.Combine(notebook, section, page + ".md"));
+            using var process = Process.Start(startInfo);
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            return (stdout.Result + stderr.Result, process.ExitCode,
+                Directory.GetDirectories(work, "output", SearchOption.AllDirectories).SingleOrDefault());
         }
     }
 }

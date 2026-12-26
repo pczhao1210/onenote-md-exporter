@@ -1,156 +1,112 @@
-name: Build release
+name: Build and publish latest
 
 on:
+  push:
+    branches: ['**']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag
-        required: true
-        default: v1.6-fix
-        type: string
-      prerelease:
-        description: Mark as a pre-release
-        required: true
-        default: true
-        type: boolean
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release-${{ inputs.tag }}
-  cancel-in-progress: false
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 30
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runtime: win-x86
-            architecture: x86
-          - runtime: win-x64
-            architecture: x64
-          - runtime: win-arm64
-            architecture: arm64
-
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.x
 
+      - name: Download and verify Pandoc
+        shell: pwsh
+        run: |
+          $version = '3.8.3'
+          $zip = "$env:RUNNER_TEMP\pandoc.zip"
+          Invoke-WebRequest "https://github.com/jgm/pandoc/releases/download/$version/pandoc-$version-windows-x86_64.zip" `
+            -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'a77c14078a5c4c6e396d5f5c03f4849eff4a858414bb9e69560bb35528cbf57a') {
+            throw 'Pandoc archive checksum mismatch'
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $pandoc = "$env:RUNNER_TEMP\pandoc-$version"
+          $pandoc >> $env:GITHUB_PATH
+          "PANDOC_DIR=$pandoc" >> $env:GITHUB_ENV
+
       - name: Test export and RAW import contracts
-        if: matrix.architecture == 'x64'
+        run: dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"
+
+      - name: Package Windows applications
         shell: pwsh
         run: |
-          Expand-Archive 'src\OneNoteMdExporter\pandoc\pandoc-3.8.3-windows-x86_64.zip' -DestinationPath "$env:RUNNER_TEMP\test-pandoc"
-          $env:PATH = "$env:RUNNER_TEMP\test-pandoc\pandoc-3.8.3;$env:PATH"
-          dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"
-
-      - name: Publish application
-        shell: pwsh
-        run: |
-          $runtime = '${{ matrix.runtime }}'
-          $publishPath = Join-Path $env:RUNNER_TEMP "publish-$runtime"
-          dotnet publish 'src\OneNoteMdExporter\OneNoteMdExporter.csproj' `
-            --configuration Release `
-            --runtime $runtime `
-            --self-contained true `
-            --output $publishPath
-          if ($LASTEXITCODE -ne 0) { throw "Publication failed for $runtime" }
-
-          $pandocPath = Join-Path $env:RUNNER_TEMP 'pandoc'
-          Expand-Archive `
-            'src\OneNoteMdExporter\pandoc\pandoc-3.8.3-windows-x86_64.zip' `
-            -DestinationPath $pandocPath
-          $pandocExe = Get-ChildItem $pandocPath -Recurse -Filter pandoc.exe |
-            Select-Object -First 1
-          if ($null -eq $pandocExe) {
-            throw 'pandoc.exe was not found in the bundled archive'
+          New-Item -ItemType Directory -Path dist | Out-Null
+          foreach ($arch in 'x64', 'x86', 'arm64') {
+            $out = "$env:RUNNER_TEMP\win-$arch"
+            dotnet publish src/OneNoteMdExporter/OneNoteMdExporter.csproj `
+              -c Release -r "win-$arch" --self-contained true -p:DebugType=None -o $out
+            if ($LASTEXITCODE -ne 0) { throw "Publish failed for $arch" }
+            Copy-Item $env:PANDOC_DIR "$out\pandoc" -Recurse
+            foreach ($file in 'OneNoteMdExporter.exe', 'appSettings.json', 'LICENSE',
+                     'Resources\trad.en.json', 'Resources\trad.es.json', 'Resources\trad.fr.json',
+                     'Resources\trad.zh.json', 'pandoc\pandoc.exe', 'pandoc\COPYING.rtf', 'pandoc\COPYRIGHT.txt') {
+              if (!(Test-Path "$out\$file" -PathType Leaf)) { throw "Missing $file for $arch" }
+            }
+            [IO.Compression.ZipFile]::CreateFromDirectory($out, "$pwd\dist\OneNoteMdExporter.latest.$arch.zip")
           }
 
-          $publishPandocPath = Join-Path $publishPath 'pandoc'
-          New-Item -ItemType Directory -Force -Path $publishPandocPath | Out-Null
-          Copy-Item $pandocExe.FullName (Join-Path $publishPandocPath 'pandoc.exe')
-
-          $archiveName = "OneNoteMdExporter.${{ inputs.tag }}.${{ matrix.architecture }}.zip"
-          $archivePath = Join-Path $env:RUNNER_TEMP $archiveName
-          Compress-Archive -Path "$publishPath\*" -DestinationPath $archivePath
-          "RELEASE_ARCHIVE=$archivePath" >> $env:GITHUB_ENV
-
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: OneNoteMdExporter-${{ inputs.tag }}-${{ matrix.architecture }}
-          path: ${{ env.RELEASE_ARCHIVE }}
+          name: windows
+          path: dist/*.zip
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   release:
+    if: github.ref == 'refs/heads/main'
     needs: build
-    runs-on: windows-latest
-    timeout-minutes: 10
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
     steps:
-      - name: Download release archives
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: OneNoteMdExporter-${{ inputs.tag }}-*
-          path: release-assets
-          merge-multiple: true
+          name: windows
+          path: dist
 
-      - name: Create GitHub release
-        shell: pwsh
+      - name: Publish only the current main commit
+        working-directory: dist
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $tag = '${{ inputs.tag }}'
-          & gh release view $tag --repo "$env:GITHUB_REPOSITORY" *> $null
-          if ($LASTEXITCODE -ne 0) {
-            $arguments = @(
-              'release', 'create', $tag,
-              '--repo', "$env:GITHUB_REPOSITORY",
-              '--target', "$env:GITHUB_SHA",
-              '--title', $tag,
-              '--notes', 'OneNoteMdExporter 1.6 export reliability fixes. Built by GitHub Actions for Windows x86, x64, and ARM64.'
-            )
-            if ('${{ inputs.prerelease }}' -eq 'true') {
-              $arguments += '--prerelease'
-            }
-            & gh @arguments
-            if ($LASTEXITCODE -ne 0) {
-              throw "Unable to create release $tag"
-            }
-          }
+          set -euo pipefail
+          assets=(OneNoteMdExporter.latest.{x64,x86,arm64}.zip)
+          for archive in "${assets[@]}"; do unzip -tq "$archive"; done
+          sha256sum "${assets[@]}" > SHA256SUMS
+          assets+=(SHA256SUMS)
 
-          $archives = Get-ChildItem 'release-assets' -Filter '*.zip'
-          if ($archives.Count -ne 3) {
-            throw "Expected three release archives, found $($archives.Count)"
-          }
-          foreach ($archive in $archives) {
-            & gh release upload $tag $archive.FullName `
-              --repo "$env:GITHUB_REPOSITORY" `
-              --clobber
-            if ($LASTEXITCODE -ne 0) {
-              throw "Unable to upload $($archive.Name)"
-            }
-          }
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded commit $GITHUB_SHA (main is $head)"
+            exit 0
+          fi
 
-          $legacyAssetName = "OneNoteMdExporter.$tag.zip"
-          $release = & gh release view $tag `
-            --repo "$env:GITHUB_REPOSITORY" `
-            --json assets | ConvertFrom-Json
-          if ($release.assets.name -contains $legacyAssetName) {
-            & gh release delete-asset $tag $legacyAssetName `
-              --repo "$env:GITHUB_REPOSITORY" `
-              --yes
-            if ($LASTEXITCODE -ne 0) {
-              throw "Unable to remove legacy asset $legacyAssetName"
-            }
-          }
+          notes="Windows build from $GITHUB_SHA. Choose x64 for most PCs. Bundled Pandoc requires x64 support."
+          existing=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == "latest") | .id')
+          if [[ -z "$existing" ]]; then
+            gh release create latest "${assets[@]}" --target "$GITHUB_SHA" --latest --title latest --notes "$notes"
+          else
+            gh release upload latest "${assets[@]}" --clobber
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true --silent
+            gh release edit latest --target "$GITHUB_SHA" --latest --title latest --notes "$notes" --prerelease=false
+          fi
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/latest" --jq .object.sha)
+          [[ "$tag" == "$GITHUB_SHA" ]]

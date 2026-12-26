@@ -1,4 +1,4 @@
-Please join to your pull request a sample NoteBook file that will be used to test your evolution.
+Prefer a small synthetic regression case or the existing DOCX fixture. Do not commit private notebooks, exported notes, converter binaries or release archives. See the [build and test instructions](../README.md#build-sources) for optional Office samples.
 
 # Add a new Export setting
 
@@ -10,7 +10,7 @@ Please join to your pull request a sample NoteBook file that will be used to tes
 
 You can contribute by adding translation in your language. You just need to :
 * fork the repo
-* copy file `/src/Resources/trad.en.json`, translate it, and save the new file into `trad.<TwoLetterLanguageCode>.json`  (list of language code [here](https://en.wikipedia.org/wiki/List_of_ISO_3166_country_codes)).
+* copy file `/src/OneNoteMdExporter/Resources/trad.en.json`, translate it, and save the new file into `trad.<TwoLetterLanguageCode>.json`  (list of language code [here](https://en.wikipedia.org/wiki/List_of_ISO_3166_country_codes)).
 * send a [pull-request](https://docs.github.com/en/github/collaborating-with-issues-and-pull-requests/creating-a-pull-request) 
 
 # Add a new Export format

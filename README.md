@@ -8,13 +8,13 @@ The tool is easy to install and use, and can produce better results than other O
 
 # Requirements
 
-- Windows >=10
+- Windows 10 or later with x64 application support (the bundled Pandoc is x64, even in the x86 and ARM64 packages)
 - OneNote >= 2013, OneNote for Windows (from the Windows store) is not supported
 - Word >= 2013
 
 # Getting started
 
-1. Download the last release of OneNoteMdExporter from the [Releases page](https://github.com/pczhao1210/onenote-md-exporter/releases)
+1. Download the latest Windows ZIP: [x64 (recommended)](https://github.com/pczhao1210/onenote-md-exporter/releases/latest/download/OneNoteMdExporter.latest.x64.zip), [x86](https://github.com/pczhao1210/onenote-md-exporter/releases/latest/download/OneNoteMdExporter.latest.x86.zip) or [ARM64](https://github.com/pczhao1210/onenote-md-exporter/releases/latest/download/OneNoteMdExporter.latest.arm64.zip). The [latest release](https://github.com/pczhao1210/onenote-md-exporter/releases/latest) lists the source commit and SHA-256 checksums.
 2. Extract the content of the Zip archive
 3. Launch OneNote and be sure that notebooks to export are loaded
 4. Export your notebooks :
@@ -185,11 +185,14 @@ Pandoc is released under the following licence terms, full licence details can b
 # Build sources
 
 * Install DotNet 10 : https://dotnet.microsoft.com/download/dotnet/10.0
-* Clone this repository
-* Extract `pandoc.exe` from `pandoc-<Version>-windows-x86_64.zip` from `/src/OneNoteMdExporter/pandoc/` folder
+* For a small checkout without historical binaries, run `git clone --depth 1 https://github.com/pczhao1210/onenote-md-exporter.git`.
+* Install [Pandoc](https://pandoc.org/installing.html) on `PATH` for local conversions and tests. The GitHub release ZIP already includes Pandoc.
 * Run `dotnet build src/OneNoteMdExporter.sln`. The .NET SDK uses the packaged OneNote interop assembly.
 * Run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory!=Office"` with Pandoc on PATH, without Office. Raster decoding tests require Windows.
 * To test the actual RAW importer, set `JOPLIN_CLI` to the absolute path of a Joplin terminal executable. The optional `JoplinCli` test uses a disposable profile and compares resource checksums, remapped links and tags after import and re-export.
+* For Windows Office tests, open [TestBloc.onepkg](https://raw.githubusercontent.com/pczhao1210/onenote-md-exporter/bdb736b1834de85fbb94bcc3cc69564561f6b03f/src/OneNoteMdExporter.IntTests/Resources/TestBloc.onepkg) in desktop OneNote as `TestBloc` and run `dotnet test src/OneNoteMdExporter.sln --filter "TestCategory=Office"`. The [larger sample notebook](https://github.com/pczhao1210/onenote-md-exporter/blob/bdb736b1834de85fbb94bcc3cc69564561f6b03f/sample/TestNotebook.onepkg) is also available on demand.
+
+GitHub Actions builds every branch push. Only a successful build of the current `main` commit updates the single [rolling release](doc/publish-new-release.md).
 
 # Contribute
 

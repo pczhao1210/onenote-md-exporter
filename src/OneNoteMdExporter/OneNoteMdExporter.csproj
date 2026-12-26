@@ -26,17 +26,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="oneNoteModels.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Remove="Resources\trad.en.json" />
-    <None Remove="Resources\trad.fr.json" />
-    <None Remove="Resources\trad.zh.json" />
-    <None Remove="Resources\trad.es.json" />
-  </ItemGroup>
-
-  <ItemGroup>
     <PackageReference Include="Interop.Microsoft.Office.Interop.OneNote" Version="1.1.0.2" Condition="'$(MSBuildRuntimeType)' == 'Core'" />
     <COMReference Include="Microsoft.Office.OneNote.dll" Condition="'$(MSBuildRuntimeType)' != 'Core'">
       <WrapperTool>tlbimp</WrapperTool>
@@ -51,18 +40,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="Resources\trad.en.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Resources\trad.fr.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Resources\trad.zh.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Resources\trad.es.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
+    <None Update="Resources\trad.*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="appSettings.json" CopyToOutputDirectory="Always" />
+    <None Update="pandoc\pandoc.exe" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -84,33 +65,5 @@
     <PackageReference Include="Serilog.Sinks.RollingFile.Extension" Version="2.0.2" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
-
-  <ItemGroup>
-    <None Update="appSettings.json">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </None>
-    <None Update="pandoc\COPYING.rtf">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-    </None>
-    <None Update="pandoc\COPYRIGHT.txt">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-    </None>
-    <None Update="pandoc\MANUAL.html">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-    </None>
-    <None Update="pandoc\pandoc.exe">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-    </None>
-    <None Update="LICENSE">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-       
-    </None>
-  </ItemGroup>
-
-  
 
 </Project>

@@ -348,4 +348,10 @@ MigrationBackup/
 
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
-/src/alxnbl.OneNoteMdExporter/Properties/launchSettings.json
+
+# Local converters, notebooks and migration output
+/src/OneNoteMdExporter/pandoc/
+*.onepkg
+OneNoteMdExporter.*.zip
+Exports/
+Exportaciones/

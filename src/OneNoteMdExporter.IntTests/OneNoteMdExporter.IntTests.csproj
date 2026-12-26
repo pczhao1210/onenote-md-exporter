@@ -21,18 +21,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- COMReference of OneNoteMdExporter not yet supported by DotNet5 -->
     <PackageReference Include="NUnit" Version="4.1.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.4.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\OneNoteMdExporter\pandoc\Test\test.docx" Link="Resources\test.docx" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Resources\test.docx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- DotNet3 do not include .deps and runtime file for project reference : https://github.com/dotnet/sdk/issues/1675  -->
     <ProjectReference Include="..\OneNoteMdExporter\OneNoteMdExporter.csproj" />
   </ItemGroup>
 

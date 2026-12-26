@@ -286,6 +286,53 @@ namespace alxnbl.OneNoteMdExporter.IntTests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void Recovery_PairsWordReencodedImagesOnlyWhenTheVisualMatchIsUnique(bool ambiguous)
+        {
+            if (!OperatingSystem.IsWindows()) Assert.Ignore("Visual matching uses System.Drawing on Windows.");
+            using var zip = ZipFile.OpenRead(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"));
+            byte[] Read(ZipArchiveEntry entry)
+            {
+                using var input = entry.Open();
+                using var copy = new MemoryStream();
+                input.CopyTo(copy);
+                return copy.ToArray();
+            }
+            string Reencode(string name, double scale, long quality)
+            {
+                using var input = new MemoryStream(Read(zip.GetEntry($"word/media/{name}")));
+                using var image = System.Drawing.Image.FromStream(input);
+                using var resized = new System.Drawing.Bitmap(image, (int)(image.Width * scale), (int)(image.Height * scale));
+                using var parameters = new System.Drawing.Imaging.EncoderParameters(1);
+                parameters.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                using var output = new MemoryStream();
+                resized.Save(output, System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+                    .First(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid), parameters);
+                return Convert.ToBase64String(output.ToArray());
+            }
+            var originals = zip.Entries.Where(e => e.FullName.StartsWith("word/media/")).ToDictionary(e => e.Name, e => Convert.ToBase64String(Read(e)));
+            originals["image1.jpg"] = Reencode("image1.jpg", 1, 90);
+            originals["image3.jpg"] = Reencode("image3.jpg", 0.75, 90);
+            if (ambiguous) originals["copy.jpg"] = Reencode("image1.jpg", 0.9, 85);
+            office.OriginalData = [.. originals.Values];
+            office.ExtraXml = "<Image format='png'><Data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=</Data></Image>";
+            var book = new Notebook { Title = "Reencoded", OneNoteId = "book" };
+            var note = new MdExportService().ExportNotebook(book).Pages.Single();
+            if (ambiguous)
+            {
+                Assert.That(note.Issues, Has.Some.Contains("OneNote=12, exported references=10"));
+                Assert.That(note.Metrics.OriginalsRecovered, Is.EqualTo(4));
+            }
+            else
+            {
+                Assert.That(note.Issues, Is.Empty);
+                Assert.That(note.Metrics.OriginalsRecovered, Is.EqualTo(1));
+                Assert.That(note.Notices, Has.Some.Contains("Matched 2 re-encoded"));
+                Assert.That(note.Notices, Has.Some.Contains("Appended 1"));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void Retry_OnlyPublishesFlaggedIdAndPreservesHealthyLinkTargetAndBackup(bool legacy)
         {
             office.PageCount = 2;

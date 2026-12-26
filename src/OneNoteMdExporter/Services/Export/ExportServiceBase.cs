@@ -709,72 +709,98 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         {
             var exported = page.ImageAttachements.Where(a => a.Sha256 != null).ToLookup(a => a.Sha256);
             var remaining = exported.ToDictionary(g => g.Key, g => g.Sum(a => a.InlineReferences));
-            var recovered = new HashSet<string>();
+            var occurrences = new Dictionary<string, int>();
+            var unmatched = new List<(string Hash, string Format, string Path)>();
             var gap = images.Count - page.ImageReferences;
             var matched = 0;
-            foreach (var image in images)
+            try
             {
-                try
+                foreach (var image in images)
                 {
-                    var bytes = ReadBinary(page, image);
-                    var hash = Convert.ToHexString(SHA256.HashData(bytes));
-                    if (exported.Contains(hash))
-                    {
-                        if (remaining[hash] > 0)
-                        {
-                            remaining[hash]--;
-                            matched++;
-                            var suspect = exported[hash].FirstOrDefault(a => a.SuspectImage != null);
-                            if (suspect != null)
-                            {
-                                page.Notice($"Original image is byte-identical: {suspect.SuspectImage}");
-                                suspect.SuspectImage = null;
-                            }
-                        }
-                        continue;
-                    }
-                    if (!recovered.Add(hash)) continue;
-                    var format = image.Attribute("format")?.Value.ToLowerInvariant();
-                    if (bytes is [137, 80, 78, 71, ..]) format = "png";
-                    else if (bytes is [255, 216, 255, ..]) format = "jpg";
-                    else if (bytes.AsSpan().StartsWith("GIF8"u8)) format = "gif";
-                    else if (format is not ("png" or "jpg" or "jpeg" or "gif" or "bmp" or "tiff" or "emf" or "wmf"))
-                        format = "bin";
-                    var original = new Attachement(page)
-                    {
-                        Type = AttachementType.Image, OneNotePreferredFileName = $"original.{format}",
-                        ActualSourceFilePath = Path.Combine(GetTmpFolder(page), Guid.NewGuid().ToString("N") + ".bin")
-                    };
-                    Directory.CreateDirectory(GetTmpFolder(page));
                     try
                     {
-                        File.WriteAllBytes(original.ActualSourceFilePath, bytes);
-                        CopyVerified(original);
+                        var bytes = ReadBinary(page, image);
+                        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                        if (exported.Contains(hash))
+                        {
+                            if (remaining[hash] > 0)
+                            {
+                                remaining[hash]--;
+                                matched++;
+                                var suspect = exported[hash].FirstOrDefault(a => a.SuspectImage != null);
+                                if (suspect != null)
+                                {
+                                    page.Notice($"Original image is byte-identical: {suspect.SuspectImage}");
+                                    suspect.SuspectImage = null;
+                                }
+                            }
+                            continue;
+                        }
+                        occurrences[hash] = occurrences.GetValueOrDefault(hash) + 1;
+                        if (occurrences[hash] > 1) continue;
+                        var format = image.Attribute("format")?.Value.ToLowerInvariant();
+                        if (bytes is [137, 80, 78, 71, ..]) format = "png";
+                        else if (bytes is [255, 216, 255, ..]) format = "jpg";
+                        else if (bytes.AsSpan().StartsWith("GIF8"u8)) format = "gif";
+                        else if (format is not ("png" or "jpg" or "jpeg" or "gif" or "bmp" or "tiff" or "emf" or "wmf"))
+                            format = "bin";
+                        Directory.CreateDirectory(GetTmpFolder(page));
+                        var path = Path.Combine(GetTmpFolder(page), Guid.NewGuid().ToString("N") + ".bin");
+                        unmatched.Add((hash, format, path));
+                        File.WriteAllBytes(path, bytes);
                     }
-                    finally
+                    catch (Exception ex) when (ex is COMException or FormatException or IOException or UnauthorizedAccessException or InvalidDataException)
                     {
-                        TryDeleteExportArtifact(original.ActualSourceFilePath, page);
+                        page.ImageRecoveryFailures++;
+                        page.Warn($"Could not recover original image: {ex.Message}");
                     }
-                    page.Attachements.Add(original);
-                    page.RecoveredImages++;
-                    if (format is "bin" or "emf" or "wmf" or "tiff")
-                        page.Warn($"Recovered original may not render in Markdown: {format}.");
-                    else if (OperatingSystem.IsWindows() && AppSettings.ValidateExportedImages &&
-                        !ImageValidationHelper.TryValidate(GetAttachmentFilePath(original), out var reason, out var placeholder)
-                        && !placeholder)
-                        page.Warn($"Recovered original: {reason}");
                 }
-                catch (Exception ex) when (ex is COMException or FormatException or IOException or UnauthorizedAccessException or InvalidDataException)
+
+                foreach (var suspect in page.ImageAttachements.Where(a => a.SuspectImage != null))
+                    page.Warn(suspect.SuspectImage);
+
+                // Use appearance only when it accounts for every reference and leaves exactly the missing originals.
+                var paired = PairReencodedImages(exported, remaining, unmatched, occurrences);
+                if (paired.Count > 0 && matched + paired.Count == page.ImageReferences && unmatched.Count - paired.Count == gap &&
+                    page.ImageRecoveryFailures == 0 && page.Issues.Count == 0)
                 {
-                    page.ImageRecoveryFailures++;
-                    page.Warn($"Could not recover original image: {ex.Message}");
+                    matched += paired.Count;
+                    page.Notice($"Matched {paired.Count} re-encoded image(s) by appearance.");
+                }
+                else paired.Clear();
+
+                foreach (var (hash, format, path) in unmatched.Where(o => !paired.Contains(o.Hash)))
+                {
+                    try
+                    {
+                        var original = new Attachement(page)
+                        {
+                            Type = AttachementType.Image, OneNotePreferredFileName = $"original.{format}", ActualSourceFilePath = path
+                        };
+                        CopyVerified(original);
+                        page.Attachements.Add(original);
+                        page.RecoveredImages++;
+                        if (format is "bin" or "emf" or "wmf" or "tiff")
+                            page.Warn($"Recovered original may not render in Markdown: {format}.");
+                        else if (OperatingSystem.IsWindows() && AppSettings.ValidateExportedImages &&
+                            !ImageValidationHelper.TryValidate(GetAttachmentFilePath(original), out var reason, out var placeholder)
+                            && !placeholder)
+                            page.Warn($"Recovered original: {reason}");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        page.ImageRecoveryFailures++;
+                        page.Warn($"Could not recover original image: {ex.Message}");
+                    }
                 }
             }
+            finally
+            {
+                foreach (var (_, _, path) in unmatched)
+                    TryDeleteExportArtifact(path, page);
+            }
 
-            foreach (var suspect in page.ImageAttachements.Where(a => a.SuspectImage != null))
-                page.Warn(suspect.SuspectImage);
-
-            // Word can re-encode images. Never infer position or discard a different binary.
+            // Never infer position or discard a different binary without a unique visual match.
             var explained = gap > 0 && gap == page.RecoveredImages && matched == page.ImageReferences &&
                 page.ImageRecoveryFailures == 0 && page.Issues.Count == 0;
             foreach (var original in page.ImageAttachements.Where(a => a.PanDocFilePath == null))
@@ -787,6 +813,26 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             else if (gap > 0 || page.RecoveredImages > 0 || page.ImageRecoveryFailures > 0 ||
                 page.ImageAttachements.Any(a => a.SuspectImage != null))
                 page.Warn($"Image mismatch or invalid media: OneNote={images.Count}, exported references={page.ImageReferences}.");
+        }
+
+        // Pairs a re-encoded export with an original only when each is the other's sole close match.
+        private HashSet<string> PairReencodedImages(ILookup<string, Attachement> exported, Dictionary<string, int> remaining,
+            List<(string Hash, string Format, string Path)> unmatched, Dictionary<string, int> occurrences)
+        {
+            var pairs = new HashSet<string>();
+            var targets = remaining.Where(r => r.Value == 1).Select(r => exported[r.Key].First()).ToList();
+            var sources = unmatched.Where(o => occurrences[o.Hash] == 1).ToList();
+            if (!OperatingSystem.IsWindows() || targets.Count == 0 || sources.Count == 0 || targets.Count * sources.Count > 2500 ||
+                unmatched.Any(o => o.Format is "bin" or "emf" or "wmf" or "tiff"))
+                return pairs;
+            var edges = (from target in targets
+                         from source in sources
+                         where ImageValidationHelper.Difference(GetAttachmentFilePath(target), source.Path) <= 10
+                         select (Target: target.Sha256, Source: source.Hash)).ToList();
+            foreach (var (target, source) in edges)
+                if (edges.Count(e => e.Target == target) == 1 && edges.Count(e => e.Source == source) == 1)
+                    pairs.Add(source);
+            return pairs;
         }
 
         /// <summary>

@@ -33,9 +33,11 @@ Sync OneNote, download all files and images, unlock protected sections and keep 
 Every normal export creates a unique session. Import **only `output/`**. Check `export-summary.json` next to it:
 `Complete: false` means review the listed issues before importing. A missing attachment no longer
 discards the note. On image discrepancies, SHA-256 identifies originals already present. Distinct
-unmatched originals are appended rather than guessed into place. An exact count and content match
-after recovery is reported in `Notices`; ambiguous matches (including possible Word re-encoding)
-remain issues. Compare recovered images with the PDF. A tiny, white or transparent image is accepted
+unmatched originals are appended rather than guessed into place. On Windows, a Word re-encoded or
+downscaled image (at least half size, same aspect ratio) counts as present only when its appearance
+uniquely matches one original and the counts then match exactly; the note keeps Word's copy and
+`Notices` records the match. An exact count and content match after recovery is also reported in
+`Notices`; ambiguous matches remain issues. Compare recovered images with the PDF. A tiny, white or transparent image is accepted
 as-is only when it matches the source bytes. Unreadable media is still reported.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
 The `Pages` list in the report maps original OneNote IDs and titles to exported paths and

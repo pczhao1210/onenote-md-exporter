@@ -39,6 +39,9 @@ namespace alxnbl.OneNoteMdExporter.Models
 
         public Page ParentPage { get; set; }
         internal string ContentKey { get; set; }
+        internal string Sha256 { get; set; }
+        internal string SuspectImage { get; set; }
+        internal int InlineReferences { get; set; }
         internal bool Shared { get; set; }
 
         public Attachement(Page parent)

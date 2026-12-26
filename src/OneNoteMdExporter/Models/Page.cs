@@ -36,13 +36,23 @@ namespace alxnbl.OneNoteMdExporter.Models
             => Title.SafeName(System.Math.Min(maxLength, Infrastructure.AppSettings.PageTitleMaxLength), "Untitled");
 
         internal List<string> Issues { get; } = [];
+        internal List<string> Notices { get; } = [];
         internal List<Page> LinkedPages { get; } = [];
+        internal Dictionary<(string Hash, string Extension), string> PriorResources { get; } = [];
         internal int ExpectedImages { get; set; }
         internal int ImageReferences { get; set; }
         internal int ExpectedFiles { get; set; }
         internal bool Resumed { get; set; }
         internal string[] Tags { get; set; } = [];
         internal int RecoveredImages { get; set; }
+        internal int ImageRecoveryFailures { get; set; }
+        internal bool XmlFallback { get; set; }
+        internal void Notice(string message)
+        {
+            Notices.Add(message);
+            Serilog.Log.Information("Page '{Page}': {Notice}", Title, message);
+        }
+
         internal void Warn(string message)
         {
             Issues.Add(message);

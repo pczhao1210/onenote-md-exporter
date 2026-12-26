@@ -81,9 +81,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 // A retry reuses the Page model, so discard resources collected by the failed attempt.
                 page.Attachements.Clear();
                 page.Issues.Clear();
+                page.Notices.Clear();
                 page.LinkedPages.Clear();
                 page.ImageReferences = 0;
                 page.RecoveredImages = 0;
+                page.ImageRecoveryFailures = 0;
+                page.XmlFallback = false;
                 page.OverrideOneNoteId = null;
 
                 OneNoteApp.Instance.GetPageContent(page.OneNoteId, out var xmlPageContentStr, PageInfo.piBinaryDataFileType);
@@ -125,8 +128,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 if (uniqueImages < images.Count)
                     mediaFailed |= images.Select(image => image.Element(ns + "Data")?.Value)
                         .Where(value => !string.IsNullOrEmpty(value)).Distinct().Count() > uniqueImages;
-                if (mediaFailed)
-                    RecoverOriginalImages(page, images, ref pageMd);
+                if (!mediaFailed && page.Attachements.Any(a => a.SuspectImage != null))
+                    mediaFailed = !ConfirmPlaceholders(page, images);
+                if (mediaFailed) RecoverOriginalImages(page, images, ref pageMd);
 
                 if (string.IsNullOrWhiteSpace(pageMd) && xmlPageContent.Descendants(ns + "Outline").Any())
                 {
@@ -134,7 +138,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     pageMd = PlainTextFallback(XElement.Parse(xmlPageContentStr));
                     conversionFailed = true;
                 }
-                if (ink || mediaFailed || conversionFailed)
+                if (ink || mediaFailed || conversionFailed || page.XmlFallback)
                     AttachVisualCopy(page, ref pageMd);
 
                 ExportPageAttachments(page, ref pageMd);
@@ -217,6 +221,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 }
                 catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
                 {
+                    page.XmlFallback = true;
                     page.Warn($"XML preprocessing failed, publishing the original page: {ex.Message}");
                 }
             }
@@ -594,13 +599,24 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             using var input = File.OpenRead(attachment.ActualSourceFilePath);
             var hash = SHA256.HashData(input);
+            attachment.Sha256 = Convert.ToHexString(hash);
             if (AppSettings.DeduplicateResources)
             {
                 var name = attachment.Type == AttachementType.File ? attachment.FriendlyFileName : Path.GetExtension(destination);
-                attachment.ContentKey = $"{Path.GetDirectoryName(destination)}|{attachment.Type}|{name}|{Convert.ToHexString(hash)}";
+                attachment.ContentKey = $"{Path.GetDirectoryName(destination)}|{attachment.Type}|{name}|{attachment.Sha256}";
                 if (attachment.ParentPage.GetNotebook().ResourceIds.TryGetValue(attachment.ContentKey, out var id))
                 {
                     attachment.Id = id;
+                    attachment.Shared = true;
+                    return;
+                }
+            }
+            if (attachment.ParentPage.PriorResources.TryGetValue((attachment.Sha256, Path.GetExtension(destination)), out var priorId))
+            {
+                attachment.Id = priorId;
+                destination = GetAttachmentFilePath(attachment);
+                if (File.Exists(destination) && FileHash(destination) == attachment.Sha256)
+                {
                     attachment.Shared = true;
                     return;
                 }
@@ -632,13 +648,20 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         /// <param name="attach"></param>
         internal static bool InsertPageMdAttachmentReference(ref string pageMdFileContent, Attachement attach, Func<Attachement, string> getAttachMdReferenceMethod)
         {
+            static string Normalize(string name) => Regex.Replace(name, @"\s+", " ").Trim();
+            var name = attach.FriendlyFileName;
+            var normalized = Normalize(name);
+            // Collapsing spaces must not confuse two distinct files on the same page.
+            var ambiguous = attach.ParentPage.Attachements.Any(a => a.Type == AttachementType.File
+                && !string.Equals(a.FriendlyFileName, name, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Normalize(a.FriendlyFileName), normalized, StringComparison.OrdinalIgnoreCase));
             var replaced = false;
             var link = $"[{EscapeLabel(attach.FriendlyFileName)}]({getAttachMdReferenceMethod(attach)})";
             var pageMdFileContentModified = ConverterService.OutsideCode(pageMdFileContent, text =>
                 Regex.Replace(text, @"(?:\\<\\<|&lt;&lt;)(?<fileName>.*?)(?:\\>\\>|&gt;&gt;)", delegate (Match match)
             {
-                var refFileName = WebUtility.HtmlDecode(Regex.Replace(match.Groups["fileName"].Value, @"\\([^\w\s])", "$1"));
-                if (!replaced && refFileName.Equals(attach.FriendlyFileName, StringComparison.OrdinalIgnoreCase))
+                var refFileName = WebUtility.HtmlDecode(Regex.Replace(match.Groups["fileName"].Value, @"\\([!-/:-@\[-`{-~])", "$1"));
+                if (!replaced && !ambiguous && Normalize(refFileName).Equals(normalized, StringComparison.OrdinalIgnoreCase))
                 {
                     replaced = true;
                     if (IsInsideHtmlElement(text, match.Index, "table"))
@@ -656,35 +679,112 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return replaced;
         }
 
+        internal static bool ConfirmPlaceholders(Page page, List<XElement> images)
+        {
+            var suspects = page.ImageAttachements.Where(a => a.SuspectImage != null).ToList();
+            foreach (var image in images)
+            {
+                try
+                {
+                    var hash = Convert.ToHexString(SHA256.HashData(ReadBinary(page, image)));
+                    var copy = suspects.FirstOrDefault(a => a.Sha256 == hash);
+                    if (copy == null) continue;
+                    page.Notice($"Original image is byte-identical: {copy.SuspectImage}");
+                    copy.SuspectImage = null;
+                    suspects.Remove(copy);
+                    if (suspects.Count == 0) return true;
+                }
+                catch (Exception ex) when (ex is COMException or FormatException or InvalidDataException)
+                {
+                    Log.Debug(ex, "Cannot confirm original image; checking the complete page.");
+                    return false;
+                }
+            }
+            return false;
+        }
+
         internal void RecoverOriginalImages(Page page, List<XElement> images, ref string markdown)
         {
-            // A drawing or a dropped DOCX image can shift all subsequent positions.
-            // Never guess which original belongs in a broken inline reference.
-            page.Warn($"Image mismatch or invalid media: OneNote={images.Count}, exported references={page.ImageReferences}.");
+            var exported = page.ImageAttachements.Where(a => a.Sha256 != null).ToLookup(a => a.Sha256);
+            var remaining = exported.ToDictionary(g => g.Key, g => g.Sum(a => a.InlineReferences));
+            var recovered = new HashSet<string>();
+            var gap = images.Count - page.ImageReferences;
+            var matched = 0;
             foreach (var image in images)
             {
                 try
                 {
                     var bytes = ReadBinary(page, image);
+                    var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                    if (exported.Contains(hash))
+                    {
+                        if (remaining[hash] > 0)
+                        {
+                            remaining[hash]--;
+                            matched++;
+                            var suspect = exported[hash].FirstOrDefault(a => a.SuspectImage != null);
+                            if (suspect != null)
+                            {
+                                page.Notice($"Original image is byte-identical: {suspect.SuspectImage}");
+                                suspect.SuspectImage = null;
+                            }
+                        }
+                        continue;
+                    }
+                    if (!recovered.Add(hash)) continue;
                     var format = image.Attribute("format")?.Value.ToLowerInvariant();
                     if (bytes is [137, 80, 78, 71, ..]) format = "png";
                     else if (bytes is [255, 216, 255, ..]) format = "jpg";
                     else if (bytes.AsSpan().StartsWith("GIF8"u8)) format = "gif";
                     else if (format is not ("png" or "jpg" or "jpeg" or "gif" or "bmp" or "tiff" or "emf" or "wmf"))
                         format = "bin";
-                    var original = new Attachement(page) { Type = AttachementType.Image, OneNotePreferredFileName = $"original.{format}" };
-                    var path = GetAttachmentFilePath(original);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    File.WriteAllBytes(path, bytes);
+                    var original = new Attachement(page)
+                    {
+                        Type = AttachementType.Image, OneNotePreferredFileName = $"original.{format}",
+                        ActualSourceFilePath = Path.Combine(GetTmpFolder(page), Guid.NewGuid().ToString("N") + ".bin")
+                    };
+                    Directory.CreateDirectory(GetTmpFolder(page));
+                    try
+                    {
+                        File.WriteAllBytes(original.ActualSourceFilePath, bytes);
+                        CopyVerified(original);
+                    }
+                    finally
+                    {
+                        TryDeleteExportArtifact(original.ActualSourceFilePath, page);
+                    }
                     page.Attachements.Add(original);
                     page.RecoveredImages++;
-                    markdown += $"\n\n{(format == "bin" ? "" : "!")}[OneNote original]({GetAttachmentMdReference(original)})\n";
+                    if (format is "bin" or "emf" or "wmf" or "tiff")
+                        page.Warn($"Recovered original may not render in Markdown: {format}.");
+                    else if (OperatingSystem.IsWindows() && AppSettings.ValidateExportedImages &&
+                        !ImageValidationHelper.TryValidate(GetAttachmentFilePath(original), out var reason, out var placeholder)
+                        && !placeholder)
+                        page.Warn($"Recovered original: {reason}");
                 }
                 catch (Exception ex) when (ex is COMException or FormatException or IOException or UnauthorizedAccessException or InvalidDataException)
                 {
+                    page.ImageRecoveryFailures++;
                     page.Warn($"Could not recover original image: {ex.Message}");
                 }
             }
+
+            foreach (var suspect in page.ImageAttachements.Where(a => a.SuspectImage != null))
+                page.Warn(suspect.SuspectImage);
+
+            // Word can re-encode images. Never infer position or discard a different binary.
+            var explained = gap > 0 && gap == page.RecoveredImages && matched == page.ImageReferences &&
+                page.ImageRecoveryFailures == 0 && page.Issues.Count == 0;
+            foreach (var original in page.ImageAttachements.Where(a => a.PanDocFilePath == null))
+            {
+                var embed = !original.FriendlyFileName.EndsWith(".bin") && (explained || page.ImageReferences == 0);
+                markdown += $"\n\n{(embed ? "!" : "")}[OneNote original]({GetAttachmentMdReference(original)})\n";
+            }
+            if (explained)
+                page.Notice($"Appended {page.RecoveredImages} unmatched original image(s); check placement against the PDF.");
+            else if (gap > 0 || page.RecoveredImages > 0 || page.ImageRecoveryFailures > 0 ||
+                page.ImageAttachements.Any(a => a.SuspectImage != null))
+                page.Warn($"Image mismatch or invalid media: OneNote={images.Count}, exported references={page.ImageReferences}.");
         }
 
         /// <summary>
@@ -735,6 +835,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 if (copied.TryGetValue(sourcePath, out var previous))
                 {
+                    previous.InlineReferences++;
                     page.ImageReferences++;
                     return previous;
                 }
@@ -753,11 +854,17 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     return null;
                 }
 
+                string suspect = null;
                 if (AppSettings.ValidateExportedImages
-                    && !ImageValidationHelper.TryValidate(sourcePath, out var validationError))
+                    && !ImageValidationHelper.TryValidate(sourcePath, out var validationError, out var possiblePlaceholder))
                 {
-                    LogImageExportWarning(page, sourceReference, validationError);
-                    allImagesExported = false;
+                    if (possiblePlaceholder && markMissing)
+                        suspect = $"Image '{sourceReference}': {validationError}";
+                    else
+                    {
+                        LogImageExportWarning(page, sourceReference, validationError);
+                        allImagesExported = false;
+                    }
                 }
                 if (Path.GetExtension(sourcePath).ToLowerInvariant() is ".emf" or ".wmf" or ".tif" or ".tiff")
                 {
@@ -770,6 +877,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     Type = AttachementType.Image,
                     ActualSourceFilePath = sourcePath,
                     OriginalUserFilePath = sourcePath,
+                    InlineReferences = 1,
+                    SuspectImage = suspect,
                     PanDocFilePath = sourceReference
                 };
                 try

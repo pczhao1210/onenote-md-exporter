@@ -27,7 +27,8 @@ Paths below are relative to `src/OneNoteMdExporter/`.
 
 ## Migration invariants
 
-- Create a fresh session. Only `output/` is imported. Keep reports, diagnostics, private sources and checkpoints outside it. Never clean an earlier export or delete files outside the current operation's owned paths.
+- Create a fresh session for normal exports. Only `output/` is imported. Keep reports, diagnostics, private sources and checkpoints outside it. Never clean an earlier export or delete files outside the current operation's owned paths.
+- `--retry` is the only in-place operation. `Services/Export/RetrySession.cs` must select by OneNote ID, preserve the full link index, stage candidates, back up replaced notes and roll back failed merges. Never apply Markdown repair to Joplin RAW. Test against legacy summaries without per-page metrics as well as current ones.
 - Verify copies and final references. Do not guess image placement, silently omit missing files or drop a note because one attachment failed. Preserve unresolved links and report them. Protect inline and fenced code from rewrites.
 - Resume only verified conversion intermediates, never old target IDs or rewritten links. Keep shared resources intact during page rollback.
 - Joplin imports every root `.md` as an item. Keep parent IDs, resource metadata, binaries and note-tag associations consistent. End the metadata footer at `type_` without an extra newline.

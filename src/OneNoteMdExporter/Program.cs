@@ -2,6 +2,7 @@
 using alxnbl.OneNoteMdExporter.Infrastructure;
 using alxnbl.OneNoteMdExporter.Models;
 using alxnbl.OneNoteMdExporter.Services;
+using alxnbl.OneNoteMdExporter.Services.Export;
 using CommandLine;
 using Serilog;
 using System;
@@ -45,6 +46,15 @@ namespace alxnbl.OneNoteMdExporter
             [Option("resume", HelpText = "Store and reuse verified page conversions in this private checkpoint directory")]
             public string CheckpointDirectory { get; set; }
 
+            [Option("retry", HelpText = "Retry flagged pages in an existing Markdown session, backing up notes before replacement")]
+            public string RetryPath { get; set; }
+
+            [Option("retry-pages", HelpText = "With --retry, limit repairs to comma-separated 1-based page numbers in the report")]
+            public string RetryPages { get; set; }
+
+            [Option("dry-run", HelpText = "List the --retry selection without starting Office or modifying the session")]
+            public bool DryRun { get; set; }
+
             [Option("ignore-errors", Required = false, HelpText = "Export all notebook event in case of error")]
             public bool IgnoreErrors { get; set; }
         }
@@ -80,7 +90,21 @@ namespace alxnbl.OneNoteMdExporter
 
         private static int RunOptions(Options opts)
         {
-            if ((opts.NoInput && ((!opts.AllNotebooks && string.IsNullOrWhiteSpace(opts.NotebookName)) || string.IsNullOrEmpty(opts.ExportFormat)))
+            if (((opts.RetryPages != null || opts.DryRun) && opts.RetryPath == null) ||
+                (opts.RetryPath != null && (string.IsNullOrWhiteSpace(opts.RetryPath) || opts.AllNotebooks ||
+                opts.NotebookName != null || opts.SectionName != null || opts.PageName != null ||
+                opts.ExportFormat != null || opts.CheckpointDirectory != null)))
+            {
+                Console.Error.WriteLine("Use --retry SESSION [--retry-pages 1,2] [--dry-run] without notebook, format or --resume options.");
+                return 1;
+            }
+            var retry = opts.RetryPath == null ? null : new RetrySession(opts.RetryPath, opts.RetryPages);
+            if (opts.DryRun)
+            {
+                retry.Preview();
+                return 0;
+            }
+            if ((opts.RetryPath == null && opts.NoInput && ((!opts.AllNotebooks && string.IsNullOrWhiteSpace(opts.NotebookName)) || string.IsNullOrEmpty(opts.ExportFormat)))
                 || (!string.IsNullOrEmpty(opts.PageName) && string.IsNullOrEmpty(opts.SectionName))
                 || (!string.IsNullOrEmpty(opts.SectionName) && (opts.AllNotebooks || string.IsNullOrEmpty(opts.NotebookName))))
             {
@@ -91,6 +115,7 @@ namespace alxnbl.OneNoteMdExporter
             AppSettings.Debug = opts.Debug;
             AppSettings.CheckpointDirectory = opts.CheckpointDirectory;
             InitLogger();
+            if (retry != null) opts.NoInput = true;
             if (!string.IsNullOrEmpty(opts.ExportFormat) && ExportFormatSelectionForm(opts.ExportFormat) == ExportFormat.Undefined)
                 return 1;
             Log.Information("Pandoc: {Path}", ConverterService.PandocPath());
@@ -117,6 +142,13 @@ namespace alxnbl.OneNoteMdExporter
                 }
 
                 return 2;
+            }
+
+            if (retry != null)
+            {
+                var result = retry.Run(OneNoteApp.Instance.GetNotebooks());
+                if (result.NoteBookExportErrorMessage != null) Log.Error("{Message}", result.NoteBookExportErrorMessage);
+                return ExitCode(result);
             }
 
             WelcomeScreen(opts);
@@ -169,8 +201,7 @@ namespace alxnbl.OneNoteMdExporter
 
                 var result = exportService.ExportNotebook(notebook, opts.SectionName, opts.PageName);
                 foreach (var issue in result.Issues) Log.Warning("{Issue}", issue);
-                if (!result.Complete)
-                    status = Math.Max(status, result.NoteBookExportErrorCode != null ? 5 : result.PagesOnError > 0 ? 3 : 4);
+                status = Math.Max(status, ExitCode(result));
 
                 if (!string.IsNullOrEmpty(result.NoteBookExportErrorMessage))
                 {
@@ -227,6 +258,9 @@ namespace alxnbl.OneNoteMdExporter
             }
             return status;
         }
+
+        private static int ExitCode(NotebookExportResult result) =>
+            result.Complete ? 0 : result.NoteBookExportErrorCode != null ? 5 : result.PagesOnError > 0 ? 3 : 4;
 
         private static void UpdateSettingsForm()
         {

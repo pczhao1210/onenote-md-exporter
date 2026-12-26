@@ -93,6 +93,40 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void ImageGap_AppendsOnlyDistinctMissingOriginalsAndReportsAmbiguousCounts()
+        {
+            var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
+            File.WriteAllBytes(Path.Combine(media.FullName, "image.svg"), [1, 2, 3]);
+            var service = new MdExportService();
+            var body = "![existing](media/image.svg)";
+            Assert.That(service.ExtractImagesToResourceFolder(page, ref body), Is.True);
+            XElement Original(string data) => XElement.Parse($"<Image format='png'><Data>{data}</Data></Image>");
+            service.RecoverOriginalImages(page, [Original("AQID"), Original("BAUG"), Original("BAUG")], ref body);
+            Assert.That(page.ImageAttachements, Has.Count.EqualTo(2));
+            Assert.That(page.RecoveredImages, Is.EqualTo(1));
+            Assert.That(body.Split("[OneNote original]"), Has.Length.EqualTo(2));
+            Assert.That(page.Issues, Has.Some.Contains("Image mismatch"));
+        }
+
+        [Test, Platform("Win")]
+        public void BlankImage_RequiresMatchingOriginalToAcceptIt()
+        {
+            var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
+            var file = Path.Combine(media.FullName, "blank.png");
+            CreateTestImage(file, Color.White);
+            var service = new MdExportService();
+            var body = "![blank](media/blank.png)";
+            service.ExtractImagesToResourceFolder(page, ref body, true);
+            var original = new XElement("Image", new XElement("Data", Convert.ToBase64String(File.ReadAllBytes(file))));
+            Assert.That(ExportServiceBase.ConfirmPlaceholders(page, [XElement.Parse("<Image><Data>AQID</Data></Image>")]), Is.False);
+            Assert.That(ExportServiceBase.ConfirmPlaceholders(page, [original]), Is.True);
+            Assert.That(page.Issues, Is.Empty);
+            Assert.That(page.Notices, Has.Some.Contains("byte-identical"));
+            Assert.That(page.RecoveredImages, Is.Zero);
+            Assert.That(body, Does.Not.Contain("OneNote original"));
+        }
+
+        [Test]
         public void MissingCacheAndEscapedFileName_PreserveOtherContent()
         {
             Directory.CreateDirectory(testRoot);
@@ -240,6 +274,20 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             ExportServiceBase.InsertPageMdAttachmentReference(ref markdown, second, attachment => $":/{attachment.Id}");
 
             Assert.That(markdown, Is.EqualTo($"[file.txt](:/{first.Id}) and [file.txt](:/{second.Id})"));
+        }
+
+        [Test]
+        public void AttachmentReferences_MatchEscapedUnderscoresAndCollapsedSpacesButNotAmbiguousNames()
+        {
+            var file = new Attachement(page) { Type = AttachementType.File, OneNotePreferredFileName = "A_  B.msg" };
+            page.Attachements.Add(file);
+            var body = @"\<\<A\_ B.msg\>\>";
+            var ambiguous = body;
+            Assert.That(ExportServiceBase.InsertPageMdAttachmentReference(ref body, file, _ => "target"), Is.True);
+            Assert.That(body, Is.EqualTo("[A_  B.msg](target)"));
+            page.Attachements.Add(new Attachement(page) { Type = AttachementType.File, OneNotePreferredFileName = "A_ B.msg" });
+            Assert.That(ExportServiceBase.InsertPageMdAttachmentReference(ref ambiguous, file, _ => "target"), Is.False);
+            Assert.That(ambiguous, Does.StartWith(@"\<\<A\_ B.msg\>\>"));
         }
 
         [Test]

@@ -15,7 +15,7 @@ namespace alxnbl.OneNoteMdExporter.Models
 
         public List<Node> Childs { get; set; } = [];
 
-        public string Id { get; } = Guid.NewGuid().ToString().Replace("-", string.Empty);
+        public string Id { get; internal set; } = Guid.NewGuid().ToString().Replace("-", string.Empty);
 
         public string OneNoteId { get; set; }
 

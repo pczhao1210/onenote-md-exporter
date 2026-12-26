@@ -30,10 +30,13 @@ Command line is supported, run `OneNoteMdExporter.exe --help` for instructions.
 ### Before importing
 
 Sync OneNote, download all files and images, unlock protected sections and keep a separate backup.
-Every run creates a unique session. Import **only `output/`**. Check `export-summary.json` next to it:
+Every normal export creates a unique session. Import **only `output/`**. Check `export-summary.json` next to it:
 `Complete: false` means review the listed issues before importing. A missing attachment no longer
-discards the note. When image conversion fails or fewer references are found than OneNote images,
-available originals are appended separately rather than guessed into the wrong positions.
+discards the note. On image discrepancies, SHA-256 identifies originals already present. Distinct
+unmatched originals are appended rather than guessed into place. An exact count and content match
+after recovery is reported in `Notices`; ambiguous matches (including possible Word re-encoding)
+remain issues. Compare recovered images with the PDF. A tiny, white or transparent image is accepted
+as-is only when it matches the source bytes. Unreadable media is still reported.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
 The `Pages` list in the report maps original OneNote IDs and titles to exported paths and
 source backup IDs. A successful report is not a substitute for opening the imported notes.
@@ -43,9 +46,29 @@ Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failu
 3 page errors, 4 incomplete selection/validation, 5 interrupted notebook or I/O failure.
 `--ignore-errors` continues with later notebooks without masking failures.
 
+### Repair flagged Markdown pages in place
+
+Use `--retry` for an existing **Obsidian or portable Markdown** export, not a Joplin RAW directory.
+Keep `output/` and `export-summary.json` together. For older reports, keep the session under
+`md/` (Obsidian) or `markdown/` (portable); the report did not store the format or notebook ID.
+Use the original settings and a separate backup. Close your vault and pause sync while repairing.
+
+```powershell
+$session = "D:\Exports\md\MyNotebook-..."
+.\OneNoteMdExporter.exe --retry "$session" --dry-run
+.\OneNoteMdExporter.exe --retry "$session" --retry-pages "1,7"
+.\OneNoteMdExporter.exe --retry "$session"
+```
+
+- Pass the session directory or its summary file. The preview lists flagged **1-based report positions**, not current OneNote positions. It reads no page content and needs no Office connection. The second command is an example: both numbers must still be flagged. Omit `--retry-pages` for all remaining flagged pages.
+- Open the original synced notebook in desktop OneNote. The exporter reads the hierarchy and rebuilds the link index for the report, but only converts selected OneNote IDs. It never falls back to matching page titles. No old logs or `--resume` cache are required. Do not combine this mode with ordinary selection, format or resume options.
+- Candidates and their report are staged in `retry-<id>/` beside the original `output/`. Only verified notes replace their original paths. Existing resources are never overwritten or pruned, since other notes or backups may reference them. The old summary and replaced notes are in `retry-<id>/backup/`; to restore, close the vault and copy the backup contents back to the session. Only import the original `output/`, not the retry folder.
+- Unresolved warnings, unavailable IDs, fewer images or attachments than the report records, and detected local edits leave the old notes intact. Inspect the retry report, remaining candidates and log. New reports use note hashes; older ones rely on modification time, which cannot detect every edit. Exit code `3` means flagged pages remain in the original report, even if a selected subset succeeded.
+- New reports include per-page `Metrics`, `Resources`, hashes and `Notices`. If `ResourceTotalsFromOriginalExport` is true, old untouched pages lack per-page statistics: the top-level resource counters still describe the original run. Page status and the statistics on replaced pages are current.
+
 ### Large notebooks and interrupted runs
 
-Use `--resume "D:\private\OneNote-checkpoints"` on **both** the first run and retries.
+Use `--resume "D:\private\OneNote-checkpoints"` on **both** the first run and subsequent full exports.
 Successful page conversions are cached outside the import tree. The next run reads OneNote again,
 reuses verified Pandoc results for unchanged pages, retries uncached pages, and regenerates all IDs,
 links and resources in a **new** output directory. This is not incremental import into Joplin.
@@ -61,7 +84,7 @@ directory and file type. Attached files must also have identical names. See `Res
 - With the default GFM converter, Word equations become `$...$` / `$$...$$` LaTeX where Pandoc recognizes them. Rendering depends on the reader.
 - Used OneNote tags are recorded in Markdown properties and as native Joplin tags. Text tasks become checkboxes.
 - Images in HTML tables keep HTML `src` links. The Obsidian profile also appends clickable Markdown links to those resources because vault readers may not resolve local HTML images. Attachments with no matching inline placeholder are appended and reported. A failed Word/Pandoc conversion attempts to retain text, original images and files, and still reports an incomplete page.
-- `AttachPdfFallback` (default `true`) asks OneNote to publish the original page as a PDF for detected ink, failed media or incomplete conversion. This is a visual copy, not handwriting recognition.
+- `AttachPdfFallback` (default `true`) asks OneNote to publish the original page as a PDF for detected ink, failed media, XML preprocessing failure or incomplete conversion. This is a visual copy, not handwriting recognition. A failed XML preprocessing step remains a warning even if the PDF succeeds.
 - `PreserveSourceXml`, `PreserveSourceDocx` and `PreserveSourcePdf` (default `false`) save original page exports under `sources/` next to `output/`. These files are not imported automatically. They may contain private metadata, local paths and personal content. Allow extra disk space and do not share the session directory.
 
 # Export formats supported

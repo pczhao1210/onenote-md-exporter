@@ -9,7 +9,10 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 namespace alxnbl.OneNoteMdExporter.IntTests
@@ -37,6 +40,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         [TearDown]
         public void TearDown()
         {
+            TemporaryNotebook.CleanUp();
             typeof(OneNoteApp).GetProperty(nameof(OneNoteApp.Instance)).SetValue(null, null);
             AppSettings.LoadAppSettings();
             AppSettings.Debug = false;
@@ -161,17 +165,19 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(Directory.GetFiles(book.ExportFolder, "*.md").Select(File.ReadAllText).Count(s => s.EndsWith("type_: 6")), Is.EqualTo(1));
         }
 
-        [Test]
-        public void Obsidian_UsesPortableMathAndPreservesImageAndFileTargets()
+        [TestCase("file[1].txt", @"[file\[1\].txt](")]
+        [TestCase("Fwd_  Re__ 文档.msg", "[Fwd_  Re__ 文档.msg](")]
+        public void Obsidian_UsesPortableMathAndPreservesImageAndFileTargets(string filename, string link)
         {
             office.AddLinkedContent = true;
-            office.ExtraXml = "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            office.Placeholder = filename;
+            office.ExtraXml = $"<InsertedFile preferredName='{filename}'><Data>AQID</Data></InsertedFile>";
             var book = new Notebook { Title = "Vault", OneNoteId = "book" };
             var result = new MdExportService().ExportNotebook(book);
             Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
             var body = File.ReadAllText(Path.Combine(book.ExportFolder, result.Pages.Single().Path));
             Assert.That(body, Does.Contain("$x^{2}$").And.Contain("[[Vault/Group/Section/Long text|Return]]")
-                .And.Contain(@"[file\[1\].txt]("));
+                .And.Contain(link));
             Assert.That(result.FilesCopied, Is.EqualTo(1));
             Assert.That(result.ImagesReferenced, Is.EqualTo(10));
         }
@@ -241,6 +247,180 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void XmlRejection_PublishesOriginalAndAttachesPdfWithoutHidingWarning()
+        {
+            office.ExtraXml = "<Outline><OE collapsed='1'><T>text</T></OE></Outline>";
+            var book = new Notebook { Title = "Fallback", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            var note = result.Pages.Single();
+            Assert.That(note.Issues, Has.Some.Contains("XML preprocessing failed"));
+            Assert.That(note.Metrics.PdfFallbacks, Is.EqualTo(1));
+            Assert.That(note.Resources.Single(r => r.Type == "Preview").Sha256, Is.Not.Empty);
+            Assert.That(File.ReadAllText(Path.Combine(book.ExportFolder, note.Path)), Does.Contain("[OneNote page (PDF)]"));
+            Assert.That(office.PublishedIds, Is.EqualTo(new[] { "p1", "p1" }));
+        }
+
+        [Test]
+        public void Recovery_MatchesActualDocxMediaAndAddsOnlyOneMissingImage()
+        {
+            using var zip = ZipFile.OpenRead(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"));
+            office.OriginalData = zip.Entries.Where(e => e.FullName.StartsWith("word/media/")).Select(e =>
+            {
+                using var input = e.Open();
+                using var copy = new MemoryStream();
+                input.CopyTo(copy);
+                return Convert.ToBase64String(copy.ToArray());
+            }).ToArray();
+            office.ExtraXml = "<Image format='png'><Data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=</Data></Image>";
+            var book = new Notebook { Title = "Gap", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            var note = result.Pages.Single();
+            Assert.That(note.Metrics.ImagesExpected, Is.EqualTo(11));
+            Assert.That(note.Metrics.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(note.Metrics.OriginalsRecovered, Is.EqualTo(1));
+            Assert.That(note.Metrics.PdfFallbacks, Is.EqualTo(1));
+            Assert.That(note.Notices, Has.Some.Contains("Appended 1"));
+            Assert.That(note.Resources.Count(r => r.Type == "Image"), Is.EqualTo(11));
+            Assert.That(File.ReadAllText(Path.Combine(book.ExportFolder, note.Path)).Split("[OneNote original]"), Has.Length.EqualTo(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Retry_OnlyPublishesFlaggedIdAndPreservesHealthyLinkTargetAndBackup(bool legacy)
+        {
+            office.PageCount = 2;
+            office.AddLinkedContent = true;
+            office.ExtraXml = "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            office.BrokenPage = "p2";
+            var book = new Notebook { Title = "Retry", OneNoteId = "book" };
+            var first = new MdExportService(portable: !legacy).ExportNotebook(book);
+            Assert.That(first.PagesOnError, Is.EqualTo(1));
+            var output = book.ExportFolder;
+            var session = book.SessionFolder;
+            var summary = Path.Combine(session, "export-summary.json");
+            var healthy = Path.Combine(output, first.Pages[0].Path);
+            var flagged = Path.Combine(output, first.Pages[1].Path);
+            var before = File.ReadAllBytes(flagged);
+            var unchanged = File.ReadAllBytes(healthy);
+            var resources = Directory.GetFiles(Path.Combine(output, "resources"));
+            if (legacy)
+            {
+                var old = JsonNode.Parse(File.ReadAllText(summary)).AsObject();
+                foreach (var key in new[] { "NotebookId", "NotebookTitle", "Format", "ResourceTotalsFromOriginalExport" })
+                    old.Remove(key);
+                foreach (var page in old["Pages"].AsArray())
+                {
+                    foreach (var key in new[] { "Sha256", "Notices", "Metrics", "Resources" }) page.AsObject().Remove(key);
+                    page["Path"] = page["Path"].ToString().Replace('/', '\\');
+                }
+                File.WriteAllText(summary, old.ToJsonString());
+            }
+            var initialReport = File.ReadAllBytes(summary);
+            office.BrokenPage = null;
+            office.PublishedIds.Clear();
+            office.ReadIds.Clear();
+            var retry = new RetrySession(legacy ? session : summary);
+            var result = retry.Run([book]);
+            Assert.That(office.PublishedIds, Is.EqualTo(new[] { "p2" }));
+            Assert.That(office.ReadIds, Is.EqualTo(new[] { "p2" }));
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            Assert.That(result.ResourceTotalsFromOriginalExport, Is.EqualTo(legacy));
+            Assert.That(File.ReadAllBytes(healthy), Is.EqualTo(unchanged));
+            Assert.That(File.ReadAllBytes(Path.Combine(retry.Staging, "backup", "output", first.Pages[1].Path)), Is.EqualTo(before));
+            Assert.That(File.ReadAllBytes(Path.Combine(retry.Staging, "backup", "export-summary.json")), Is.EqualTo(initialReport));
+            Assert.That(File.ReadAllText(flagged), Does.Contain(legacy
+                ? "[[Retry/Group/Section/Long text|Return]]" : "[Return](Long%20text.md)"));
+            var saved = JsonSerializer.Deserialize<NotebookExportResult>(File.ReadAllText(summary));
+            Assert.That(saved.Pages[1].Id, Is.EqualTo(first.Pages[1].Id));
+            Assert.That(saved.Pages[1].Sha256, Is.EqualTo(ExportServiceBase.FileHash(flagged)));
+            Assert.That(Directory.GetFiles(Path.Combine(output, "resources")), Is.EquivalentTo(resources));
+            foreach (var resource in saved.Pages[1].Resources)
+                Assert.That(ExportServiceBase.FileHash(Path.Combine(output, resource.Path)), Is.EqualTo(resource.Sha256));
+            Assert.Throws<InvalidDataException>(() => new RetrySession(session));
+        }
+
+        [Test]
+        public void Retry_DoesNotOverwriteUnresolvedOrLocallyEditedPages()
+        {
+            office.PageCount = 3;
+            office.AddLinkedContent = true;
+            var book = new Notebook { Title = "Partial", OneNoteId = "book" };
+            var original = new MdExportService().ExportNotebook(book);
+            var session = book.SessionFolder;
+            var paths = original.Pages.Select(p => Path.Combine(book.ExportFolder, p.Path)).ToArray();
+            File.AppendAllText(paths[2], "local edits");
+            var hashes = paths.Select(ExportServiceBase.FileHash).ToArray();
+            office.ExtraXml = "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            office.BrokenPage = "p2";
+            var candidate = new RetrySession(session, "2,3");
+            Assert.That(candidate.Run([book]).Complete, Is.False);
+            Assert.That(paths.Select(ExportServiceBase.FileHash), Is.EqualTo(hashes));
+            var result = new RetrySession(session).Run([book]);
+            Assert.That(result.PagesOnError, Is.EqualTo(2));
+            Assert.That(result.Complete, Is.False);
+            Assert.That(ExportServiceBase.FileHash(paths[0]), Is.Not.EqualTo(hashes[0]));
+            Assert.That(paths.Skip(1).Select(ExportServiceBase.FileHash), Is.EqualTo(hashes.Skip(1)));
+        }
+
+        [TestCase("<InsertedFile preferredName='original.txt'><Data>AQID</Data></InsertedFile>")]
+        [TestCase("<InsertedFile preferredName='missing.txt'/>")]
+        public void Retry_RejectsMediaRegressionEvenWhenTheNewConversionIsClean(string attachment)
+        {
+            office.ExtraXml = attachment;
+            var book = new Notebook { Title = "Missing", OneNoteId = "book" };
+            var first = new MdExportService().ExportNotebook(book);
+            var note = Path.Combine(book.ExportFolder, first.Pages.Single().Path);
+            var retry = new RetrySession(book.SessionFolder);
+            office.ExtraXml = "";
+            Assert.That(retry.Run([book]).Complete, Is.False);
+            Assert.That(ExportServiceBase.FileHash(note), Is.EqualTo(first.Pages.Single().Sha256));
+            Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "export-summary.json")), Does.Contain("fewer media"));
+        }
+
+        [Test]
+        public void Retry_RollsBackNewResourcesAndReplacedNotesIfSummaryChanges()
+        {
+            office.BrokenPage = "p1";
+            var book = new Notebook { Title = "Interrupted", OneNoteId = "book" };
+            var export = new MdExportService().ExportNotebook(book);
+            var note = Path.Combine(book.ExportFolder, export.Pages.Single().Path);
+            var resources = Path.Combine(book.ExportFolder, "resources");
+            var files = Directory.GetFiles(resources);
+            var session = book.SessionFolder;
+            var retry = new RetrySession(session);
+            office.BrokenPage = null;
+            office.AddLinkedContent = true;
+            office.ExtraXml = "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            var summary = Path.Combine(session, "export-summary.json");
+            File.AppendAllText(summary, "\n");
+            var modifiedHash = ExportServiceBase.FileHash(summary);
+            Assert.Throws<InvalidDataException>(() => retry.Run([book]));
+            Assert.That(ExportServiceBase.FileHash(note), Is.EqualTo(export.Pages[0].Sha256));
+            Assert.That(ExportServiceBase.FileHash(summary), Is.EqualTo(modifiedHash));
+            Assert.That(Directory.GetFiles(resources), Is.EquivalentTo(files));
+        }
+
+        [Test]
+        public void Retry_RejectsRawTraversalAndDuplicateSourceIdsBeforePublishing()
+        {
+            office.BrokenPage = "p1";
+            office.PageCount = 2;
+            var book = new Notebook { Title = "Guard", OneNoteId = "book" };
+            new JoplinExportService().ExportNotebook(book);
+            Assert.Throws<InvalidDataException>(() => new RetrySession(book.SessionFolder));
+            var result = new MdExportService().ExportNotebook(book);
+            var summary = Path.Combine(book.SessionFolder, "export-summary.json");
+            Assert.Throws<InvalidDataException>(() => new RetrySession(summary, "2"));
+            var p = result.Pages[1];
+            result.Pages[1] = p with { Path = @"Guard\..\..\escape.md" };
+            File.WriteAllText(summary, JsonSerializer.Serialize(result));
+            Assert.Throws<InvalidDataException>(() => new RetrySession(summary));
+            result.Pages[1] = p with { OneNoteId = "p1" };
+            File.WriteAllText(summary, JsonSerializer.Serialize(result));
+            Assert.Throws<InvalidDataException>(() => new RetrySession(summary));
+        }
+
+        [Test]
         public void LargeSection_PlansDistinctPathsForTruncatedAndRepeatedTitles()
         {
             var book = new Notebook { Title = "Book", ExportFolder = root };
@@ -267,8 +447,13 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             public string ExtraXml { get; set; } = "";
             public bool FailWord { get; set; }
             public bool AddLinkedContent { get; set; }
+            public string Placeholder { get; set; } = "file[1].txt";
+            public string BrokenPage { get; set; }
+            public string[] OriginalData { get; set; }
+            public System.Collections.Generic.List<string> ReadIds { get; } = [];
+            public System.Collections.Generic.List<string> PublishedIds { get; } = [];
 
-            private static void AddLinksAndMath(string path)
+            private static void AddLinksAndMath(string path, string placeholder)
             {
                 using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
                 void Edit(string name, Action<XElement> edit)
@@ -286,7 +471,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                 XNamespace r = schema + "officeDocument/2006/relationships";
                 XElement Run(XNamespace ns, string text) => new XElement(ns + "r", new XElement(ns + "t", text));
                 Edit("word/document.xml", doc => doc.Element(w + "body").AddFirst(
-                    new XElement(w + "p", Run(w, "<<file[1].txt>>")),
+                    new XElement(w + "p", Run(w, $"<<{placeholder}>>")),
                     new XElement(w + "p", new XElement(w + "hyperlink", new XAttribute(r + "id", "reviewLink"), Run(w, "Return"))),
                     new XElement(w + "p", new XElement(m + "oMath", new XElement(m + "sSup",
                         new XElement(m + "e", Run(m, "x")), new XElement(m + "sup", Run(m, "2")))))));
@@ -310,11 +495,18 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         args[2] = "onenote:#Long&page-id={" + args[0] + "}";
                         break;
                     case "GetPageContent":
-                        args[1] = new XElement("Page", new XAttribute("revision", ContentRevision),
+                        ReadIds.Add((string)args[0]);
+                        args[1] = new XElement("Page", new XAttribute("ID", args[0]), new XAttribute("revision", ContentRevision),
                             XElement.Parse("<Extra>" + ExtraXml + "</Extra>"),
+                            OriginalData?.Select(data => new XElement("Image", new XElement("Data", data))) ??
                             Enumerable.Range(0, 10).Select(_ => new XElement("Image"))).ToString();
                         break;
+                    case "OpenHierarchy": args[2] = "temporary"; break;
+                    case "CreateNewPage": args[1] = "clone"; break;
+                    case "UpdatePageContent": throw new COMException("0x80042001", unchecked((int)0x80042001));
+                    case "CloseNotebook": break;
                     case "Publish":
+                        PublishedIds.Add((string)args[0]);
                         Publications++;
                         if ((PublishFormat)args[2] == PublishFormat.pfPDF)
                             File.WriteAllText((string)args[1], "%PDF-1.7\n%%EOF");
@@ -322,7 +514,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         else
                         {
                             File.Copy(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"), (string)args[1]);
-                            if (AddLinkedContent) AddLinksAndMath((string)args[1]);
+                            if ((string)args[0] == BrokenPage) AddLinksAndMath((string)args[1], "lost.txt");
+                            else if (AddLinkedContent) AddLinksAndMath((string)args[1], Placeholder);
                         }
                         break;
                     default:

@@ -1,0 +1,298 @@
+using alxnbl.OneNoteMdExporter.Models;
+using Serilog;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace alxnbl.OneNoteMdExporter.Services.Export
+{
+    internal sealed class RetrySession
+    {
+        private readonly string session;
+        private readonly string output;
+        private readonly string reportPath;
+        private readonly string reportHash;
+        private readonly NotebookExportResult report;
+        private readonly Dictionary<string, ExportedPage> previous = new();
+        private readonly string notebookFolder;
+        internal string Staging { get; }
+        internal HashSet<string> Selected { get; } = new();
+
+        internal RetrySession(string path, string pageNumbers = null)
+        {
+            path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            session = File.Exists(path) ? Path.GetDirectoryName(path) : path;
+            reportPath = Path.Combine(session, "export-summary.json");
+            output = Path.Combine(session, "output");
+            if ((File.Exists(path) && path != reportPath) || !File.Exists(reportPath) || !Directory.Exists(output))
+                throw new InvalidDataException("Retry requires an export session containing export-summary.json and output/.");
+            CheckDirectory(session);
+            CheckDirectory(output);
+            CheckFile(reportPath);
+            reportHash = ExportServiceBase.FileHash(reportPath);
+            try
+            {
+                report = JsonSerializer.Deserialize<NotebookExportResult>(File.ReadAllText(reportPath));
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException($"Cannot read export-summary.json: {ex.Message}", ex);
+            }
+            if (report?.Pages == null || report.Issues == null || report.Pages.Count == 0 ||
+                report.Pages.Count != report.PagesExpected || report.NoteBookExportErrorCode != null)
+                throw new InvalidDataException("Retry requires a finished notebook report with a page list.");
+
+            // Legacy reports identify the format only by the parent directory.
+            report.Format ??= Directory.GetParent(session)?.Name;
+            report.OriginalReportUtc ??= File.GetLastWriteTimeUtc(reportPath);
+            if (report.Format is not ("md" or "markdown"))
+                throw new InvalidDataException("Retry supports Obsidian and portable Markdown only. Keep legacy sessions under md/ or markdown/.");
+
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var page in report.Pages)
+            {
+                if (page?.Issues == null || page.Issues.Any(string.IsNullOrWhiteSpace) || string.IsNullOrWhiteSpace(page.OneNoteId) ||
+                    !Guid.TryParseExact(page.Id, "N", out _) || !ids.Add(page.Id) ||
+                    !previous.TryAdd(page.OneNoteId, page) || string.IsNullOrWhiteSpace(page.Path))
+                    throw new InvalidDataException("Missing or duplicate page identity in export-summary.json.");
+                var relative = Relative(page.Path);
+                var parts = relative.Split(Path.DirectorySeparatorChar);
+                notebookFolder ??= parts[0];
+                if (parts.Length < 2 || parts[0] != notebookFolder || !relative.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                    || !paths.Add(relative))
+                    throw new InvalidDataException($"Invalid or duplicate Markdown path: {page.Path}");
+                CheckDestination(relative);
+                if (page.Issues.Count > 0) Selected.Add(page.OneNoteId);
+            }
+            if (pageNumbers != null)
+            {
+                Selected.Clear();
+                foreach (var token in pageNumbers.Split(','))
+                {
+                    if (!int.TryParse(token, out int index) || index < 1 || index > report.Pages.Count ||
+                        report.Pages[index - 1].Issues.Count == 0)
+                        throw new InvalidDataException($"Not a flagged page number in this report: {token}");
+                    Selected.Add(report.Pages[index - 1].OneNoteId);
+                }
+            }
+            if (Selected.Count == 0) throw new InvalidDataException("This report has no flagged pages to retry.");
+            Staging = Path.Combine(session, $"retry-{Guid.NewGuid():N}");
+        }
+
+        internal void Preview()
+        {
+            Console.WriteLine($"Retry selection: {Selected.Count}/{report.PagesExpected} ({report.Format})");
+            for (var i = 0; i < report.Pages.Count; i++)
+                if (Selected.Contains(report.Pages[i].OneNoteId))
+                    Console.WriteLine($"{i + 1}: {report.Pages[i].Title}");
+        }
+
+        private static string Relative(string path)
+        {
+            var relative = path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Contains(':') ||
+                relative.Split(Path.DirectorySeparatorChar).Any(part => string.IsNullOrWhiteSpace(part) ||
+                    part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    part.EndsWith('.') || part.EndsWith(' ')))
+                throw new InvalidDataException($"Unsafe relative export path: {path}");
+            return relative;
+        }
+
+        private static void CheckDirectory(string path)
+        {
+            if (new DirectoryInfo(path).LinkTarget != null)
+                throw new InvalidDataException($"Retry cannot follow a directory link: {path}");
+        }
+
+        private static void CheckFile(string path)
+        {
+            if (new FileInfo(path).LinkTarget != null)
+                throw new InvalidDataException($"Retry cannot follow a file link: {path}");
+        }
+
+        private void CheckDestination(string relative)
+        {
+            var path = Path.Combine(output, Relative(relative));
+            CheckFile(path);
+            for (var dir = Path.GetDirectoryName(path); dir != output; dir = Path.GetDirectoryName(dir))
+                CheckDirectory(dir);
+        }
+
+        internal string OriginalPath(string id) => Path.Combine(output, Relative(previous[id].Path));
+
+        internal void CheckMediaCounts(Page page)
+        {
+            var old = previous[page.OneNoteId];
+            var images = old.Metrics?.ImagesExpected ?? 0;
+            var files = old.Metrics?.FilesExpected ?? 0;
+            if (old.Metrics == null)
+            {
+                foreach (var issue in old.Issues)
+                {
+                    var counts = Regex.Match(issue, @"^Image mismatch or invalid media: OneNote=(\d+),");
+                    if (counts.Success && int.TryParse(counts.Groups[1].Value, out var expected)) images = expected;
+                    if (issue.StartsWith("Attachment appended instead of placed inline:", StringComparison.Ordinal) ||
+                        issue.StartsWith("Missing cache path for ", StringComparison.Ordinal)) files++;
+                }
+            }
+            if (page.ExpectedImages < images || page.FileAttachements.Count < files)
+                page.Warn($"Retry has fewer media than the original report: images {page.ExpectedImages}/{images}, files {page.FileAttachements.Count}/{files}. Check OneNote sync.");
+        }
+
+        internal void IndexResources(Page page, string directory)
+        {
+            var path = OriginalPath(page.OneNoteId);
+            if (!File.Exists(path)) return;
+
+            // Older reports have no resource manifest. Only reuse referenced GUID files, never names alone.
+            var names = Regex.Matches(File.ReadAllText(path), @"(?<=/)[a-f0-9]{32}\.[a-zA-Z0-9]+(?=[)""'>])");
+            foreach (var name in names.Select(m => m.Value).Distinct())
+            {
+                var relative = Path.Combine(directory, name);
+                CheckDestination(relative);
+                var file = Path.Combine(output, relative);
+                if (File.Exists(file))
+                    page.PriorResources.TryAdd((ExportServiceBase.FileHash(file), Path.GetExtension(file)),
+                        Path.GetFileNameWithoutExtension(file));
+            }
+        }
+
+        internal List<Page> Bind(IEnumerable<Page> pages, string stagingOutput)
+        {
+            var targets = new List<Page>();
+            var seen = new HashSet<string>();
+            foreach (var page in pages)
+            {
+                if (!previous.TryGetValue(page.OneNoteId, out var old)) continue;
+                if (!seen.Add(page.OneNoteId))
+                    throw new InvalidDataException($"Ambiguous OneNote page: {page.OneNoteId}");
+                page.Id = old.Id;
+                page.OverridePageFilePath = Path.Combine(stagingOutput, Relative(old.Path));
+                targets.Add(page);
+            }
+            return targets;
+        }
+
+        internal NotebookExportResult Run(IEnumerable<Notebook> notebooks)
+        {
+            var matches = notebooks.Where(n => report.NotebookId != null
+                ? n.OneNoteId == report.NotebookId : n.GetNotebookPath() == notebookFolder).ToList();
+            if (matches.Count != 1)
+                throw new InvalidDataException("Cannot uniquely identify the original notebook. Open it in desktop OneNote.");
+            using var sessionLock = new FileStream(Path.Combine(session, ".retry.lock"), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            if (report.Pages.Any(p => p.Issues.Count == 0 && !File.Exists(OriginalPath(p.OneNoteId))))
+                throw new InvalidDataException("Unflagged notes are missing. Restore the original output folder before retry.");
+            Log.Information("Retrying {Count} flagged pages. Candidates and backups: {Staging}", Selected.Count, Staging);
+            var service = new MdExportService(portable: report.Format == "markdown");
+            var attempt = service.ExportSession(matches[0], "", "", this);
+            if (attempt.NoteBookExportErrorCode != null) return attempt;
+            foreach (var id in Selected.Except(attempt.Pages.Select(p => p.OneNoteId)))
+                Log.Warning("Could not locate OneNote page; keeping original: {Title}", previous[id].Title);
+            if (attempt.Pages.Count == 0)
+                throw new InvalidDataException($"No matching OneNote IDs. Original export preserved. See {Staging}");
+            return Merge(attempt);
+        }
+
+        private NotebookExportResult Merge(NotebookExportResult attempt)
+        {
+            var backup = Path.Combine(Staging, "backup");
+            Directory.CreateDirectory(backup);
+            var shared = attempt.Pages.SelectMany(p => p.Resources).GroupBy(r => r.Path)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            var changes = new List<(string Target, string Backup)>();
+            var committed = false;
+            try
+            {
+                foreach (var candidate in attempt.Pages)
+                {
+                    var old = previous[candidate.OneNoteId];
+                    if (candidate.Issues.Count != 0)
+                    {
+                        Log.Warning("Keeping the original page: {Title}. See {Staging}", old.Title, Staging);
+                        continue;
+                    }
+                    var destination = OriginalPath(old.OneNoteId);
+                    CheckDestination(old.Path);
+                    if (File.Exists(destination) && (old.Sha256 != null
+                        ? ExportServiceBase.FileHash(destination) != old.Sha256
+                        : File.GetLastWriteTimeUtc(destination) > report.OriginalReportUtc))
+                    {
+                        Log.Warning("Keeping locally modified page: {Path}", destination);
+                        continue;
+                    }
+                    var staged = Path.Combine(Staging, "output", candidate.Path);
+                    if (ExportServiceBase.FileHash(staged) != candidate.Sha256)
+                        throw new InvalidDataException($"Staged note changed: {staged}");
+                    foreach (var resource in candidate.Resources.DistinctBy(r => r.Path))
+                    {
+                        CheckDestination(resource.Path);
+                        var target = Path.Combine(output, resource.Path);
+                        var source = Path.Combine(Staging, "output", resource.Path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        var existing = File.Exists(target);
+                        if (!existing)
+                        {
+                            if (shared.Contains(resource.Path)) File.Copy(source, target);
+                            else File.Move(source, target);
+                            changes.Add((target, null));
+                        }
+                        if (ExportServiceBase.FileHash(target) != resource.Sha256)
+                            throw new InvalidDataException($"Resource verification failed: {target}");
+                        if (existing && !shared.Contains(resource.Path)) File.Delete(source);
+                    }
+                    var saved = Path.Combine(backup, "output", candidate.Path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(saved));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                    if (File.Exists(destination))
+                    {
+                        File.Replace(staged, destination, saved);
+                        changes.Add((destination, saved));
+                    }
+                    else
+                    {
+                        File.Move(staged, destination);
+                        changes.Add((destination, null));
+                    }
+                    foreach (var issue in old.Issues)
+                        report.Issues.Remove($"{old.OneNoteId} ({old.Title}): {issue}");
+                    report.Pages[report.Pages.IndexOf(old)] = candidate;
+                }
+                if (changes.Count == 0)
+                {
+                    Log.Warning("No pages replaced. Original session unchanged. Inspect {Staging}", Staging);
+                    return report;
+                }
+                report.NotebookId = attempt.NotebookId;
+                report.NotebookTitle = attempt.NotebookTitle;
+                report.PagesWritten = report.Pages.Count(p => File.Exists(OriginalPath(p.OneNoteId)));
+                report.PagesOnError = report.Pages.Count(p => p.Issues.Count > 0);
+                report.RefreshResourceTotals();
+                var updated = Path.Combine(Staging, "updated.json");
+                File.WriteAllText(updated, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+                if (ExportServiceBase.FileHash(reportPath) != reportHash)
+                    throw new InvalidDataException("The original summary changed during retry.");
+                File.Replace(updated, reportPath, Path.Combine(backup, "export-summary.json"));
+                committed = true;
+            }
+            finally
+            {
+                // Undo only files installed by this attempt. Leave the backup and diagnostics for inspection.
+                if (!committed)
+                {
+                    foreach (var (target, saved) in changes.AsEnumerable().Reverse())
+                    {
+                        if (saved == null) File.Delete(target);
+                        else File.Copy(saved, target, true);
+                    }
+                }
+            }
+            Log.Information("Updated {Report}. Remaining flagged pages: {Count}", reportPath, report.PagesOnError);
+            return report;
+        }
+    }
+}

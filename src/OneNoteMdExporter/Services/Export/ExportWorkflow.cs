@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml;
 
@@ -17,9 +18,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private OneNoteLinkTranslatorService links;
 
         public NotebookExportResult ExportNotebook(Notebook notebook, string sectionNameFilter = "", string pageNameFilter = "")
+            => ExportSession(notebook, sectionNameFilter, pageNameFilter, null);
+
+        internal NotebookExportResult ExportSession(Notebook notebook, string sectionFilter, string pageFilter, RetrySession retry)
         {
-            var result = new NotebookExportResult();
-            var session = Path.GetFullPath(Path.Combine(Localizer.GetString("ExportFolder"), ExportFormatCode,
+            var result = new NotebookExportResult
+            {
+                NotebookId = notebook.OneNoteId, NotebookTitle = notebook.Title, Format = ExportFormatCode
+            };
+            var session = retry?.Staging ?? Path.GetFullPath(Path.Combine(Localizer.GetString("ExportFolder"), ExportFormatCode,
                 $"{notebook.GetNotebookPath()}-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}"));
             notebook.ExportFolder = Directory.CreateDirectory(Path.Combine(session, "output")).FullName;
             notebook.TempFolder = Directory.CreateTempSubdirectory("OneNoteMdExporter-").FullName;
@@ -29,7 +36,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 notebook.ResourceIds.Clear();
                 OneNoteApp.Instance.FillNodebookTree(notebook);
                 EnsureSectionPathUniqueness(notebook);
-                ExportSelected(notebook, sectionNameFilter, pageNameFilter, result);
+                ExportSelected(notebook, sectionFilter, pageFilter, result, retry);
             }
             catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException or XmlException or InvalidOperationException)
             {
@@ -54,7 +61,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return result;
         }
 
-        private void ExportSelected(Notebook notebook, string sectionFilter, string pageFilter, NotebookExportResult result)
+        private void ExportSelected(Notebook notebook, string sectionFilter, string pageFilter, NotebookExportResult result, RetrySession retry)
         {
             Log.Information(Localizer.GetString("NotebookProcessingStartingPhase1"));
             var sections = notebook.GetSections().Where(s => string.IsNullOrEmpty(sectionFilter) || s.Title == sectionFilter).ToList();
@@ -76,16 +83,24 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     result.Issues.Add($"Cannot read section {section.Title}: {ex.Message}");
                 }
             }
-            result.PagesExpected = selected.Count;
+            var targets = selected;
+            if (retry != null)
+            {
+                targets = retry.Bind(selected, notebook.ExportFolder);
+                selected = targets.Where(p => retry.Selected.Contains(p.OneNoteId)).ToList();
+                foreach (var missing in retry.Selected.Except(selected.Select(p => p.OneNoteId)))
+                    result.Issues.Add($"Cannot locate original OneNote page: {missing}");
+            }
+            result.PagesExpected = retry?.Selected.Count ?? selected.Count;
             if (selected.Count == 0)
             {
                 result.Issues.Add("No matching sections or pages. Check the supplied filters.");
                 return;
             }
 
-            PrepareStructure(notebook, sections, selected);
+            if (retry == null) PrepareStructure(notebook, sections, selected);
             links = new OneNoteLinkTranslatorService();
-            links.Index(selected);
+            links.Index(targets);
             Log.Information(Localizer.GetString("NotebookProcessingStartingPhase2"));
             for (var i = 0; i < selected.Count; i++)
             {
@@ -97,16 +112,20 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var page = selected[i];
                 Log.Information("{Page} {Index}/{Total}: {Section} / {Title}", Localizer.GetString("Page"),
                     i + 1, selected.Count, page.Parent.Title, page.TitleWithPageLevelTabulation);
+                retry?.IndexResources(page, Path.GetRelativePath(notebook.ExportFolder, GetResourceFolderPath(page)));
                 if (!ExportPage(page) && page.Issues.Count == 0) page.Warn("Page export failed.");
             }
 
             foreach (var page in selected)
             {
                 var path = GetPageMdFilePath(page);
+                string sha256 = null;
                 if (!File.Exists(path)) page.Warn("Missing exported note.");
                 else
                 {
+                    retry?.CheckMediaCounts(page);
                     result.PagesWritten++;
+                    sha256 = FileHash(path);
                     var body = File.ReadAllText(path);
                     foreach (var attachment in page.Attachements)
                     {
@@ -114,30 +133,39 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                             page.Warn($"Missing or unreferenced resource: {attachment.FriendlyFileName}");
                     }
                     foreach (var target in page.LinkedPages)
-                        if (!File.Exists(GetPageMdFilePath(target))) page.Warn($"Broken link to {target.Title}");
+                        if (!File.Exists(retry?.OriginalPath(target.OneNoteId) ?? GetPageMdFilePath(target)))
+                            page.Warn($"Broken link to {target.Title}");
                     ConverterService.OutsideCode(body, text =>
                     {
                         if (text.Contains(@"\<\<") && text.Contains(@"\>\>")) page.Warn("Unresolved attachment placeholder.");
                         return text;
                     });
                 }
-                result.ImagesExpected += page.ExpectedImages;
-                result.ImagesReferenced += page.ImageReferences;
-                result.OriginalsRecovered += page.RecoveredImages;
-                result.PdfFallbacks += page.Attachements.Count(a => a.Type == AttachementType.Preview);
                 result.Pages.Add(new ExportedPage(page.Id, page.OneNoteId, page.Title, page.Author,
                     Path.GetRelativePath(notebook.ExportFolder, path), page.CreationDate, page.LastModificationDate,
-                    page.Tags, page.Issues));
-                result.FilesExpected += page.ExpectedFiles;
-                result.FilesCopied += page.FileAttachements.Count;
-                result.InternalLinks += page.LinkedPages.Count;
-                if (page.Resumed) result.ResumedPages++;
-                result.ReusedResources += page.Attachements.Count(a => a.Shared);
+                    page.Tags, page.Issues)
+                {
+                    Sha256 = sha256,
+                    Notices = page.Notices,
+                    Metrics = new PageMetrics(page.ExpectedImages, page.ImageReferences, page.RecoveredImages,
+                        page.ImageRecoveryFailures, page.Attachements.Count(a => a.Type == AttachementType.Preview),
+                        page.ExpectedFiles, page.FileAttachements.Count, page.LinkedPages.Count, page.Resumed ? 1 : 0,
+                        page.Attachements.Count(a => a.Shared)),
+                    Resources = page.Attachements.Select(a => new ExportedResource(a.Id, a.Type.ToString(),
+                        a.FriendlyFileName, Path.GetRelativePath(notebook.ExportFolder, GetAttachmentFilePath(a)), a.Sha256)).ToList()
+                });
                 if (page.Issues.Count == 0) continue;
                 result.PagesOnError++;
                 result.Issues.AddRange(page.Issues.Select(issue => $"{page.OneNoteId} ({page.Title}): {issue}"));
             }
+            result.RefreshResourceTotals();
             FinalizeNotebook(notebook, result);
+        }
+
+        internal static string FileHash(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream));
         }
 
         internal virtual void FinalizeNotebook(Notebook notebook, NotebookExportResult result) { }

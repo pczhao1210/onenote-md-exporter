@@ -110,6 +110,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var id = callback?.Attribute("callbackID")?.Value ?? callback?.Value;
                 if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("No original data. Sync OneNote and retry.");
                 OneNoteApp.Instance.GetBinaryPageContent(page.OneNoteId, id, out data);
+                if (string.IsNullOrWhiteSpace(data)) throw new InvalidDataException("Empty binary object.");
             }
             var bytes = Convert.FromBase64String(data);
             if (bytes.Length == 0) throw new InvalidDataException("Empty binary object.");

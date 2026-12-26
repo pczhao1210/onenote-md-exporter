@@ -14,8 +14,12 @@ namespace alxnbl.OneNoteMdExporter.Helpers
         };
 
         public static bool TryValidate(string filePath, out string error)
+            => TryValidate(filePath, out error, out _);
+
+        public static bool TryValidate(string filePath, out string error, out bool possiblePlaceholder)
         {
             error = null;
+            possiblePlaceholder = false;
             if (!SupportedExtensions.Contains(Path.GetExtension(filePath)))
                 return true;
 
@@ -24,6 +28,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                 using var image = Image.FromFile(filePath, false);
                 if (image.Width <= 1 || image.Height <= 1)
                 {
+                    possiblePlaceholder = true;
                     error = $"The extracted image has degenerate dimensions ({image.Width}x{image.Height}).";
                     return false;
                 }
@@ -50,12 +55,14 @@ namespace alxnbl.OneNoteMdExporter.Helpers
 
                 if (!hasVisiblePixel)
                 {
+                    possiblePlaceholder = true;
                     error = "The extracted image is fully transparent.";
                     return false;
                 }
 
                 if (!hasNonWhitePixel)
                 {
+                    possiblePlaceholder = true;
                     error = "The extracted image is blank or entirely white.";
                     return false;
                 }

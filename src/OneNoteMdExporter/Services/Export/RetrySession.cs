@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 
 namespace alxnbl.OneNoteMdExporter.Services.Export
 {
-    internal sealed class RetrySession
+    internal sealed partial class RetrySession
     {
         private readonly string session;
         private readonly string output;
@@ -184,10 +184,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 ? n.OneNoteId == report.NotebookId : n.GetNotebookPath() == notebookFolder).ToList();
             if (matches.Count != 1)
                 throw new InvalidDataException("Cannot uniquely identify the original notebook. Open it in desktop OneNote.");
-            using var sessionLock = new FileStream(Path.Combine(session, ".retry.lock"), FileMode.CreateNew,
-                FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
-            if (report.Pages.Any(p => p.Issues.Count == 0 && !File.Exists(OriginalPath(p.OneNoteId))))
-                throw new InvalidDataException("Unflagged notes are missing. Restore the original output folder before retry.");
+            using var sessionLock = LockSession();
+            CheckUnflaggedNotes();
             Log.Information("Retrying {Count} flagged pages. Candidates and backups: {Staging}", Selected.Count, Staging);
             var service = new MdExportService(portable: report.Format == "markdown");
             var attempt = service.ExportSession(matches[0], "", "", this);
@@ -199,7 +197,20 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return Merge(attempt);
         }
 
-        private NotebookExportResult Merge(NotebookExportResult attempt)
+        private FileStream LockSession() => new(Path.Combine(session, ".retry.lock"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+
+        private void CheckUnflaggedNotes()
+        {
+            if (report.Pages.Any(p => p.Issues.Count == 0 && !File.Exists(OriginalPath(p.OneNoteId))))
+                throw new InvalidDataException("Unflagged notes are missing. Restore the original output folder before retry.");
+        }
+
+        private bool Modified(ExportedPage page, string path) => page.Sha256 != null
+            ? ExportServiceBase.FileHash(path) != page.Sha256
+            : File.GetLastWriteTimeUtc(path) > report.OriginalReportUtc;
+
+        private NotebookExportResult Merge(NotebookExportResult attempt, Dictionary<string, string> verifiedNotes = null)
         {
             var backup = Path.Combine(Staging, "backup");
             Directory.CreateDirectory(backup);
@@ -220,14 +231,15 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     }
                     var destination = OriginalPath(old.OneNoteId);
                     CheckDestination(old.Path);
-                    if (File.Exists(destination) && (old.Sha256 != null
-                        ? ExportServiceBase.FileHash(destination) != old.Sha256
-                        : File.GetLastWriteTimeUtc(destination) > report.OriginalReportUtc))
+                    if (verifiedNotes != null && (!File.Exists(destination) ||
+                        ExportServiceBase.FileHash(destination) != verifiedNotes[old.OneNoteId]))
+                        throw new InvalidDataException($"Note changed during offline verification: {destination}");
+                    if (File.Exists(destination) && Modified(old, destination))
                     {
                         Log.Warning("Keeping locally modified page: {Path}", destination);
                         continue;
                     }
-                    var staged = Path.Combine(Staging, "output", candidate.Path);
+                    var staged = Path.Combine(Staging, "output", Relative(candidate.Path));
                     if (ExportServiceBase.FileHash(staged) != candidate.Sha256)
                         throw new InvalidDataException($"Staged note changed: {staged}");
                     foreach (var resource in candidate.Resources.DistinctBy(r => r.Path))
@@ -247,7 +259,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                             throw new InvalidDataException($"Resource verification failed: {target}");
                         if (existing && !shared.Contains(resource.Path)) File.Delete(source);
                     }
-                    var saved = Path.Combine(backup, "output", candidate.Path);
+                    var saved = Path.Combine(backup, "output", Relative(candidate.Path));
                     Directory.CreateDirectory(Path.GetDirectoryName(saved));
                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                     if (File.Exists(destination))
@@ -321,20 +333,36 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
+        private static IEnumerable<string> NotesUnder(string directory)
+        {
+            CheckDirectory(directory);
+            foreach (var file in Directory.EnumerateFiles(directory, "*.md"))
+            {
+                CheckFile(file);
+                yield return file;
+            }
+            foreach (var child in Directory.EnumerateDirectories(directory))
+                foreach (var file in NotesUnder(child))
+                    yield return file;
+        }
+
         // Earlier versions of replaced notes may reference duplicates or old PDFs. Back up only files no note uses.
         private int MoveUnusedResources(HashSet<string> stale, string backup, List<(string Target, string Backup)> changes)
         {
             foreach (var retry in Directory.EnumerateDirectories(session, "retry-*"))
             {
+                if (retry == Staging) continue;
+                CheckDirectory(retry);
+                CheckDirectory(Path.Combine(retry, "backup"));
                 var saved = Path.Combine(retry, "backup", "output");
-                if (retry == Staging || !Directory.Exists(saved)) continue;
-                foreach (var note in Directory.EnumerateFiles(saved, "*.md", SearchOption.AllDirectories))
+                if (!Directory.Exists(saved)) continue;
+                foreach (var note in NotesUnder(saved))
                     stale.UnionWith(LinkedResources(note, Path.GetDirectoryName(Path.Combine(output, Path.GetRelativePath(saved, note)))));
             }
             // Keep literal mentions as well as IDs encoded in Markdown, wiki or HTML links.
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             void MarkUsed(string text) => used.UnionWith(Regex.Matches(text, "[a-fA-F0-9]{32}").Select(m => m.Value));
-            foreach (var note in Directory.EnumerateFiles(output, "*.md", SearchOption.AllDirectories))
+            foreach (var note in NotesUnder(output))
             {
                 var text = File.ReadAllText(note);
                 MarkUsed(text);

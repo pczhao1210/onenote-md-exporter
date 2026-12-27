@@ -549,6 +549,153 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void OfflineRetry_PreviewReadsOnlyAndMergeUsesBackupsAndOriginalSlots()
+        {
+            var (source, page) = OfflineFixture();
+            var original = Path.Combine(root, "output", page.Path);
+            var candidate = Path.Combine(source, "output", page.Path);
+            var before = File.ReadAllText(original);
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().ToArray();
+            var hashes = files.Select(ExportServiceBase.FileHash).ToArray();
+            var retry = new RetrySession(root, "1");
+            Assert.That(retry.Offline(Path.GetFileName(source), true).Complete, Is.True);
+            Assert.That(Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(), Is.EqualTo(files));
+            Assert.That(files.Select(ExportServiceBase.FileHash), Is.EqualTo(hashes));
+            Assert.That(Directory.Exists(retry.Staging), Is.False);
+            var result = retry.Offline(source, false);
+            Assert.That(result.Complete, Is.True);
+            Assert.That(office.ReadIds, Is.Empty);
+            var saved = Path.Combine(retry.Staging, "backup");
+            Assert.That(File.ReadAllText(Path.Combine(saved, "output", page.Path)), Is.EqualTo(before));
+            Assert.That(File.Exists(Path.Combine(saved, "export-summary.json")), Is.True);
+            Assert.That(ExportServiceBase.FileHash(candidate), Is.EqualTo(page.Sha256));
+            var fixedText = File.ReadAllText(original);
+            Assert.That(fixedText, Does.Contain("`<img src=\"./media/example.png\">`")
+                .And.Contain($"before ![&#96;detail&#96;](../{page.Resources[2].Path.Replace('\\', '/')}) after")
+                .And.Not.Contain("OneNote original").And.Not.Contain("./media/image2.png"));
+            var current = result.Pages.Single();
+            Assert.That(current.Sha256, Is.EqualTo(ExportServiceBase.FileHash(original)));
+            Assert.That(current.Metrics.ImagesReferenced, Is.EqualTo(3));
+            Assert.That(current.Metrics.OriginalsRecovered, Is.EqualTo(1));
+            foreach (var resource in current.Resources)
+            {
+                Assert.That(fixedText, Does.Contain(resource.Id));
+                Assert.That(ExportServiceBase.FileHash(Path.Combine(root, "output", resource.Path)), Is.EqualTo(resource.Sha256));
+            }
+        }
+
+        [TestCase("order")]
+        [TestCase("candidate")]
+        [TestCase("resource")]
+        [TestCase("position")]
+        [TestCase("edited")]
+        [TestCase("unknown warning")]
+        public void OfflineRetry_BlocksUnverifiedEvidenceWithoutReplacingOriginal(string failure)
+        {
+            var (source, page) = OfflineFixture(failure);
+            var note = Path.Combine(root, "output", page.Path);
+            var original = ExportServiceBase.FileHash(note);
+            if (failure == "candidate") File.AppendAllText(Path.Combine(source, "output", page.Path), "edit");
+            if (failure == "resource") File.AppendAllText(Path.Combine(source, "output", page.Resources[2].Path), "bad");
+            if (failure == "edited") File.SetLastWriteTimeUtc(note, DateTime.UtcNow.AddMinutes(5));
+            var retry = new RetrySession(root);
+            Assert.That(retry.Offline(source, true).PagesOnError, Is.EqualTo(1));
+            Assert.That(retry.Offline(source, false).Complete, Is.False);
+            Assert.That(Directory.Exists(retry.Staging), Is.False);
+            Assert.That(ExportServiceBase.FileHash(note), Is.EqualTo(original));
+        }
+
+        [Test]
+        public void OfflineRetry_RollsBackNoteAndNewPdfWhenOldResourceCannotBeBackedUp()
+        {
+            var (source, _) = OfflineFixture();
+            var summary = Path.Combine(root, "export-summary.json");
+            var before = ExportServiceBase.FileHash(summary);
+            var output = Path.Combine(root, "output");
+            var files = Directory.GetFiles(output, "*", SearchOption.AllDirectories).Order().ToArray();
+            var hashes = files.Select(ExportServiceBase.FileHash).ToArray();
+            var retry = new RetrySession(root);
+            var previousPdf = files.Single(path => path.EndsWith(".pdf"));
+            var conflict = Path.Combine(retry.Staging, "backup", "output", Path.GetRelativePath(output, previousPdf));
+            Directory.CreateDirectory(Path.GetDirectoryName(conflict));
+            File.WriteAllText(conflict, "do not overwrite");
+            Assert.Throws<IOException>(() => retry.Offline(source, false));
+            Assert.That(ExportServiceBase.FileHash(summary), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(output, "*", SearchOption.AllDirectories).Order(), Is.EqualTo(files));
+            Assert.That(files.Select(ExportServiceBase.FileHash), Is.EqualTo(hashes));
+            Assert.That(File.ReadAllText(conflict), Is.EqualTo("do not overwrite"));
+        }
+
+        [Test]
+        public void OfflineRetry_RejectsDifferentSessionsAndRaw()
+        {
+            var (source, _) = OfflineFixture();
+            var retry = new RetrySession(root);
+            Assert.Throws<InvalidDataException>(() => retry.Offline(Path.Combine(root, "..", Path.GetFileName(source)), true));
+            var summary = Path.Combine(source, "export-summary.json");
+            var report = JsonSerializer.Deserialize<NotebookExportResult>(File.ReadAllText(summary));
+            report.NotebookId = "other";
+            File.WriteAllText(summary, JsonSerializer.Serialize(report));
+            Assert.Throws<InvalidDataException>(() => retry.Offline(source, false));
+            report.Format = "joplin";
+            report.NotebookId = "book";
+            File.WriteAllText(summary, JsonSerializer.Serialize(report));
+            Assert.Throws<InvalidDataException>(() => retry.Offline(source, false));
+            Assert.That(Directory.Exists(retry.Staging), Is.False);
+        }
+
+        private (string Source, ExportedPage Page) OfflineFixture(string failure = "")
+        {
+            var source = Path.Combine(root, $"retry-{Guid.NewGuid():N}");
+            foreach (var directory in new[] { root, source })
+            {
+                Directory.CreateDirectory(Path.Combine(directory, "output", "book"));
+                Directory.CreateDirectory(Path.Combine(directory, "output", "resources"));
+            }
+            ExportedResource Resource(string name, byte[] bytes, bool preview = false)
+            {
+                var id = Guid.NewGuid().ToString("N");
+                var path = Path.Combine("resources", id + Path.GetExtension(name));
+                var file = Path.Combine(source, "output", path);
+                File.WriteAllBytes(file, bytes);
+                if (!preview) File.Copy(file, Path.Combine(root, "output", path));
+                return new(id, preview ? "Preview" : "Image", name, path, ExportServiceBase.FileHash(file));
+            }
+            var first = Resource("image1.png", Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGNkYGhgIAUwkaR6VMOohiGlAQC6nwCgXe7drgAAAABJRU5ErkJggg=="));
+            var last = Resource("image3.png", Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGElEQVR4nGNkaGAgCTCRpnxUw6iGoaQBALsfAKDg6Y6zAAAAAElFTkSuQmCC"));
+            var missing = Resource("original.png", Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP8z0AaYCJR/aiGUQ1DSAMAQC4BH2bjRnMAAAAASUVORK5CYII="));
+            var pdf = Resource("candidate.pdf", "%PDF-1.7\n%%EOF"u8.ToArray(), true);
+            var previousPdf = $"resources/{Guid.NewGuid():N}.pdf";
+            File.WriteAllText(Path.Combine(root, "output", previousPdf), "%PDF-1.6\n%%EOF");
+            static string Url(ExportedResource r) => "../" + r.Path.Replace('\\', '/');
+            var body = $"`<img src=\"./media/example.png\">`\n![first]({Url(first)})\nbefore " +
+                (failure == "position" ? "" : "<img src=\"./media/image2.png\" alt=\"`detail`\" />") +
+                $" after\n![last]({Url(last)})";
+            var ordered = failure == "order" ? new[] { last, missing, first } : new[] { first, missing, last };
+            var issue = failure == "unknown warning" ? "XML preprocessing failed" : "Image mismatch or invalid media: OneNote=3, exported references=2.";
+            var old = new ExportedPage(Guid.NewGuid().ToString("N"), "p1", "note", "author", Path.Combine("book", "note.md"),
+                DateTime.UnixEpoch, DateTime.UnixEpoch, [], [issue]);
+            File.WriteAllText(Path.Combine(root, "output", old.Path), body +
+                string.Concat(ordered.Select(r => $"\n\n![OneNote original]({Url(r)})\n")) + $"\n\n[OneNote page (PDF)](../{previousPdf})\n");
+            var candidate = Path.Combine(source, "output", old.Path);
+            File.WriteAllText(candidate, body + $"\n\n[OneNote original]({Url(missing)})\n\n\n[OneNote page (PDF)]({Url(pdf)})\n");
+            var page = old with
+            {
+                Sha256 = ExportServiceBase.FileHash(candidate), Resources = [first, last, missing, pdf],
+                Metrics = new PageMetrics(3, 2, 1, 0, 1, 0, 0, 0, 0, 3)
+            };
+            void Save(string directory, ExportedPage entry) => File.WriteAllText(Path.Combine(directory, "export-summary.json"),
+                JsonSerializer.Serialize(new NotebookExportResult
+                {
+                    NotebookId = "book", Format = "markdown", Pages = [entry], PagesExpected = 1,
+                    PagesWritten = 1, PagesOnError = 1, Issues = [$"p1 (note): {issue}"]
+                }));
+            Save(root, old);
+            Save(source, page);
+            return (source, page);
+        }
+
+        [Test]
         public void LargeSection_PlansDistinctPathsForTruncatedAndRepeatedTitles()
         {
             var book = new Notebook { Title = "Book", ExportFolder = root };

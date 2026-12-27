@@ -140,7 +140,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         protected override string GetPageLinkTarget(Page source, Page target)
             => EncodePath(Path.GetRelativePath(Path.GetDirectoryName(GetPageMdFilePath(source)), GetPageMdFilePath(target)));
 
-        private static string EncodePath(string path)
+        internal static string EncodePath(string path)
             => string.Join("/", path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
 
         private string AddFrontMatterHeader(Page page, string pageMd)

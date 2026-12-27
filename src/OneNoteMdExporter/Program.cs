@@ -52,6 +52,9 @@ namespace alxnbl.OneNoteMdExporter
             [Option("retry-pages", HelpText = "With --retry, limit repairs to comma-separated 1-based page numbers in the report")]
             public string RetryPages { get; set; }
 
+            [Option("offline", HelpText = "With --retry, verify a previous retry-<id> folder instead of starting Office")]
+            public string Offline { get; set; }
+
             [Option("dry-run", HelpText = "List the --retry selection without starting Office or modifying the session")]
             public bool DryRun { get; set; }
 
@@ -90,15 +93,16 @@ namespace alxnbl.OneNoteMdExporter
 
         private static int RunOptions(Options opts)
         {
-            if (((opts.RetryPages != null || opts.DryRun) && opts.RetryPath == null) ||
+            if (((opts.RetryPages != null || opts.DryRun || opts.Offline != null) && opts.RetryPath == null) ||
                 (opts.RetryPath != null && (string.IsNullOrWhiteSpace(opts.RetryPath) || opts.AllNotebooks ||
                 opts.NotebookName != null || opts.SectionName != null || opts.PageName != null ||
                 opts.ExportFormat != null || opts.CheckpointDirectory != null)))
             {
-                Console.Error.WriteLine("Use --retry SESSION [--retry-pages 1,2] [--dry-run] without notebook, format or --resume options.");
+                Console.Error.WriteLine("Use --retry SESSION [--offline retry-ID] [--retry-pages 1,2] [--dry-run] without notebook, format or --resume options.");
                 return 1;
             }
             var retry = opts.RetryPath == null ? null : new RetrySession(opts.RetryPath, opts.RetryPages);
+            if (opts.Offline != null) return ExitCode(retry.Offline(opts.Offline, opts.DryRun));
             if (opts.DryRun)
             {
                 retry.Preview();

@@ -161,8 +161,13 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                             HasContrast(t.Rgb) && HasContrast(s.Rgb);
                         edges.Add((t, s, score, close, true));
                     }
-                    else if (score <= 15 && Difference(t.File.Path, s.File.Path, smaller && score <= 4) <= 10)
-                        edges.Add((t, s, 0, true, smaller));
+                    else if (score <= 15)
+                    {
+                        var strongReduction = score <= 1 && t.Width >= 256 && t.Height >= 256 &&
+                            s.Width > t.Width * 2 && s.Height > t.Height * 2;
+                        if (Difference(t.File.Path, s.File.Path, smaller && score <= 4, strongReduction) <= 10)
+                            edges.Add((t, s, 0, true, smaller));
+                    }
                 }
                 foreach (var edge in edges.Where(e => e.Close && e.Target.File.Count == e.Source.File.Count))
                 {
@@ -184,7 +189,9 @@ namespace alxnbl.OneNoteMdExporter.Helpers
         /// Returns the largest mean grey difference of 16-pixel blocks after scaling the larger image
         /// to the smaller one, or null when the images cannot be compared reliably.
         /// </summary>
-        public static double? Difference(string first, string second, bool verifiedResize = false)
+        public static double? Difference(string first, string second) => Difference(first, second, false, false);
+
+        private static double? Difference(string first, string second, bool verifiedResize, bool strongReduction)
         {
             try
             {
@@ -196,19 +203,25 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                     !verifiedResize && (small.Width * 2 < large.Width || small.Height * 2 < large.Height ||
                     Math.Abs(cross1 - cross2) > 0.02 * Math.Max(cross1, cross2)))
                     return null;
-                var x = Pixels(large, small.Width, small.Height, false);
-                var y = Pixels(small, small.Width, small.Height, false);
+                // Under strong reduction the two resamplers disagree at sharp edges. Compare
+                // two-pixel cells, still checking every 16x16 region against the same limit.
+                var scale = strongReduction ? 2 : 1;
+                var width = (small.Width + scale - 1) / scale;
+                var height = (small.Height + scale - 1) / scale;
+                var block = 16 / scale;
+                var x = Pixels(large, width, height, false);
+                var y = Pixels(small, width, height, false);
                 var worst = 0.0;
-                for (var top = 0; top < small.Height; top += 16)
+                for (var top = 0; top < height; top += block)
                 {
-                    for (var left = 0; left < small.Width; left += 16)
+                    for (var left = 0; left < width; left += block)
                     {
                         long sum = 0, count = 0;
-                        for (var row = top; row < Math.Min(top + 16, small.Height); row++)
+                        for (var row = top; row < Math.Min(top + block, height); row++)
                         {
-                            for (var column = left; column < Math.Min(left + 16, small.Width); column++, count++)
+                            for (var column = left; column < Math.Min(left + block, width); column++, count++)
                             {
-                                var i = row * small.Width + column;
+                                var i = row * width + column;
                                 sum += Math.Abs(x[i] - y[i]);
                             }
                         }

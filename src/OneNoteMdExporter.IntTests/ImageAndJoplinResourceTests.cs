@@ -154,6 +154,30 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test, Platform("Win")]
+        public void StrongReduction_RejectsAnOtherwiseIdenticalSlideWithALocalChange()
+        {
+            Directory.CreateDirectory(testRoot);
+            var large = Path.Combine(testRoot, "large.png");
+            var small = Path.Combine(testRoot, "small.png");
+            using var image = new Bitmap(1152, 1152);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.Clear(Color.White);
+                graphics.FillRectangle(Brushes.Navy, 0, 0, 1152, 192);
+            }
+            image.Save(large, ImageFormat.Png);
+            using var slide = new Bitmap(image, 384, 384);
+            slide.Save(small, ImageFormat.Png);
+            var target = new ImageValidationHelper.FileImage("slide", small, 1);
+            var original = new ImageValidationHelper.FileImage("source", large, 1);
+            Assert.That(ImageValidationHelper.Match([target], [original])["slide"].Upgrade, Is.True);
+            using (var graphics = Graphics.FromImage(slide))
+                graphics.FillRectangle(Brushes.Black, 256, 256, 12, 12);
+            slide.Save(small, ImageFormat.Png);
+            Assert.That(ImageValidationHelper.Match([target], [original]), Is.Empty);
+        }
+
+        [Test, Platform("Win")]
         public void BlankImage_RequiresMatchingOriginalToAcceptIt()
         {
             var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
@@ -216,7 +240,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
             File.WriteAllText(Path.Combine(media.FullName, "image14.svg"), "<svg/>");
             var sample = "`<img src=\"./media/code.svg\">`\n```html\n<img src='./media/example.svg'>\n```\n";
-            var md = sample + "<img src=\"./media/image14.svg\" alt=\"a `term` > b\" />\n" +
+            var md = sample + "<img alt=\"a `term` > b src='not-a-source'\" src=\"./media/image14.svg\" />\n" +
                 "<table><tr><td><img src='./media/image14.svg' alt='`a` and `b`'></td></tr></table>";
             Assert.That(new MdExportService().ExtractImagesToResourceFolder(page, ref md, true), Is.True);
             Assert.That(md, Does.StartWith(sample).And.Not.Contain("./media/image14.svg"));
@@ -233,6 +257,13 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             var path = Path.Combine(testRoot, "animated.gif");
             File.WriteAllBytes(path, Convert.FromBase64String(encoded));
             Assert.That(ImageValidationHelper.TryValidate(path, out var error), Is.True, error);
+            var first = Path.Combine(testRoot, "first.png");
+            using (var frame = new Bitmap(16, 16))
+                frame.Save(first, ImageFormat.Png);
+            var gif = new ImageValidationHelper.FileImage("gif", path, 2);
+            var png = new ImageValidationHelper.FileImage("first", first, 2);
+            Assert.That(ImageValidationHelper.Match([gif], [png])["gif"].Upgrade, Is.False);
+            Assert.That(ImageValidationHelper.Match([gif], [png with { Count = 1 }]), Is.Empty);
         }
 
         [Test]

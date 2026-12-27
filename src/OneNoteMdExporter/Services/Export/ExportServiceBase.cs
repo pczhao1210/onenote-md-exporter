@@ -23,27 +23,32 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     /// </summary>
     public abstract partial class ExportServiceBase : IExportService
     {
-        private static readonly Regex HtmlImageSourceRegex = new(
-            @"(?<=\s)src\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
+        private static readonly Regex ImageAttribute = new(
+            @"(?<=\s)(?<name>[\w:-]+)\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        private static readonly Regex HtmlImageAltRegex = new(
-            @"\balt\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static Match FindImageAttribute(string tag, string name) => ImageAttribute.Matches(tag)
+            .FirstOrDefault(m => m.Groups["name"].Value.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? Match.Empty;
 
         private static readonly Regex ImageMarkup = new(ConverterService.ImageMarkup, RegexOptions.Compiled);
 
-        internal static string RewriteImageSources(string markdown, Func<string, string> replace)
+        internal static string RewriteImageSources(string markdown, Func<string, string> replace, bool repairPandocTags = false)
             => ConverterService.OutsideCode(markdown, text => ImageMarkup.Replace(text, match =>
             {
                 var html = match.Value.StartsWith('<');
-                var tag = html ? HtmlImageSourceRegex.Match(match.Value) : match;
-                if (!tag.Success) return match.Value;
+                var tag = html ? FindImageAttribute(match.Value, "src") : match;
+                if (!tag.Success) throw new InvalidDataException("The image tag has no readable src attribute.");
                 var group = html ? GetFirstSuccessfulGroup(tag, "double", "single", "unquoted")
                                  : GetFirstSuccessfulGroup(tag, "angle", "plain");
                 var source = html ? WebUtility.HtmlDecode(group.Value) : group.Value;
                 var replacement = replace(source);
                 if (source == replacement) return match.Value;
+                if (repairPandocTags && source.StartsWith("./media/", StringComparison.Ordinal))
+                {
+                    if (!html || IsInsideHtmlElement(text, match.Index, "table"))
+                        throw new InvalidDataException("Expected a standalone Pandoc HTML image tag.");
+                    return MarkdownFromImageTag(match.Value, source, replacement);
+                }
                 var index = html ? group.Index : group.Index - match.Index;
                 return match.Value.Remove(index, group.Length).Insert(index,
                     html ? WebUtility.HtmlEncode(replacement) : replacement);
@@ -804,7 +809,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 if (pairs.Count > 0 && matched + accounted == page.ImageReferences && unmatched.Count - pairs.Count == gap &&
                     page.ImageRecoveryFailures == 0 && page.Issues.Count == 0 &&
                     unmatched.All(o => o.Format is "png" or "jpg" or "jpeg" or "bmp" or "gif") &&
-                    (!pairs.Values.Any(p => p.Upgrade) || VerifyImageOrder(page, markdown, order, pairs, occurrences)))
+                    (!pairs.Any(p => p.Value.Upgrade || exported[p.Key].First().FriendlyFileName.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
+                        || VerifyImageOrder(page, markdown, order, pairs, occurrences)))
                 {
                     matched += accounted;
                     page.Notice($"Matched {accounted} re-encoded image(s) by appearance.");
@@ -1027,7 +1033,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                         return markMissing && !IsExternalImageReference(source) ? "[Missing image]" : match.Value;
                     return $"![{match.Groups["alt"].Value}]({FormatMarkdownImageDestination(GetAttachmentMdReference(attachment))})";
                 }
-                var sourceMatch = HtmlImageSourceRegex.Match(match.Value);
+                var sourceMatch = FindImageAttribute(match.Value, "src");
                 if (!sourceMatch.Success)
                 {
                     LogImageExportWarning(page, match.Value, "The HTML image tag has no readable src attribute.");
@@ -1052,13 +1058,18 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                         .Insert(sourceMatch.Index, $"src=\"{WebUtility.HtmlEncode(attachmentReference)}\"");
                 }
 
-                var altMatch = HtmlImageAltRegex.Match(match.Value);
-                var alt = altMatch.Success
-                    ? WebUtility.HtmlDecode(GetFirstSuccessfulGroup(altMatch, "double", "single", "unquoted").Value)
-                    : Path.GetFileNameWithoutExtension(imageAttachment.FriendlyFileName);
-                return $"![{EscapeLabel(alt).Replace("`", "&#96;")}]({FormatMarkdownImageDestination(attachmentReference)})";
+                return MarkdownFromImageTag(match.Value, imageAttachment.FriendlyFileName, attachmentReference);
             }));
             return allImagesExported;
+        }
+
+        private static string MarkdownFromImageTag(string tag, string name, string reference)
+        {
+            var altMatch = FindImageAttribute(tag, "alt");
+            var alt = altMatch.Success
+                ? WebUtility.HtmlDecode(GetFirstSuccessfulGroup(altMatch, "double", "single", "unquoted").Value)
+                : Path.GetFileNameWithoutExtension(name);
+            return $"![{EscapeLabel(alt).Replace("`", "&#96;")}]({FormatMarkdownImageDestination(reference)})";
         }
 
         private static Group GetFirstSuccessfulGroup(Match match, params string[] groupNames)

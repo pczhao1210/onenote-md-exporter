@@ -75,6 +75,31 @@ $session = "D:\Exports\md\MyNotebook-..."
 - Unresolved warnings, unavailable IDs, fewer images or attachments than the report records, and detected local edits leave the old notes intact. Inspect the retry report, remaining candidates and log. New reports use note hashes; older ones rely on modification time, which cannot detect every edit. Exit code `3` means flagged pages remain in the original report, even if a selected subset succeeded.
 - New reports include per-page `Metrics`, `Resources`, hashes and `Notices`. If `ResourceTotalsFromOriginalExport` is true, old untouched pages lack per-page statistics: the top-level resource counters still describe the original run. Page status and the statistics on replaced pages are current.
 
+#### Verify and repair from a previous retry without Office
+
+If a previous online retry left unmerged candidates, use the **main** session as `--retry` and
+the name or full path of its existing `retry-<id>` child as `--offline`. Use the same backup and
+sync precautions as online retry. Replace the sample folder name and page numbers:
+
+```powershell
+$prior = "retry-0123456789abcdef0123456789abcdef"
+.\OneNoteMdExporter.exe --retry "$session" --offline "$prior" --dry-run
+.\OneNoteMdExporter.exe --retry "$session" --offline "$prior" --retry-pages "7"
+.\OneNoteMdExporter.exe --retry "$session" --offline "$prior"
+```
+
+- Offline preview reads notes, resources and both reports but writes nothing. It returns `0` when
+  all selected pages can be verified, `3` when any are blocked. Neither mode starts Office or Pandoc.
+- This is a narrow repair for older exports with a complete ordered `OneNote original` image appendix,
+  a PDF and a matching retry manifest, or identical notes with a false attachment warning. It checks
+  page identity, timestamps, checksums, unchanged body, Word numbering, repeated images, original order
+  and final references. Only existing broken HTML image slots are repaired; missing positions are never
+  guessed. Windows is required for visual comparison and GIF validation.
+- Without `--dry-run`, verified candidates use a **new** staging and backup folder. Blocked pages keep
+  their originals. The previous retry folder is not consumed. Check the main report afterwards;
+  run ordinary online `--retry` for XML problems, missing evidence, pages with attachments or internal
+  links, or ambiguous comparisons. Joplin RAW is not supported for either kind of retry.
+
 ### Large notebooks and interrupted runs
 
 Use `--resume "D:\private\OneNote-checkpoints"` on **both** the first run and subsequent full exports.

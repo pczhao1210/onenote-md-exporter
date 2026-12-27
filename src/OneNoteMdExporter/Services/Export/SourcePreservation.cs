@@ -63,6 +63,14 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             if (AppSettings.PreserveSourcePdf) Save(".pdf", PublishFormat.pfPDF);
         }
 
+        internal static void VerifyPdf(string path)
+        {
+            using var input = File.OpenRead(path);
+            Span<byte> header = stackalloc byte[5];
+            input.ReadExactly(header);
+            if (!header.SequenceEqual("%PDF-"u8)) throw new InvalidDataException("Invalid PDF header.");
+        }
+
         private void AttachVisualCopy(Page page, ref string markdown)
         {
             if (!AppSettings.AttachPdfFallback)
@@ -78,12 +86,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     pdf = Path.Combine(GetTmpFolder(page), Guid.NewGuid().ToString("N") + ".pdf");
                     OneNoteApp.Instance.Publish(page.OneNoteId, pdf, PublishFormat.pfPDF);
                 }
-                using (var input = File.OpenRead(pdf))
-                {
-                    Span<byte> header = stackalloc byte[5];
-                    input.ReadExactly(header);
-                    if (!header.SequenceEqual("%PDF-"u8)) throw new InvalidDataException("Invalid PDF header.");
-                }
+                VerifyPdf(pdf);
                 var preview = new Attachement(page)
                 {
                     Type = AttachementType.Preview,

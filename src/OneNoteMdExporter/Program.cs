@@ -46,6 +46,9 @@ namespace alxnbl.OneNoteMdExporter
             [Option("resume", HelpText = "Store and reuse verified page conversions in this private checkpoint directory")]
             public string CheckpointDirectory { get; set; }
 
+            [Option("audit", HelpText = "Read-only check of an existing Obsidian or portable Markdown session")]
+            public string AuditPath { get; set; }
+
             [Option("retry", HelpText = "Retry flagged pages in an existing Markdown session, backing up notes before replacement")]
             public string RetryPath { get; set; }
 
@@ -93,6 +96,15 @@ namespace alxnbl.OneNoteMdExporter
 
         private static int RunOptions(Options opts)
         {
+            if (opts.AuditPath != null)
+            {
+                if (string.IsNullOrWhiteSpace(opts.AuditPath) || opts.RetryPath != null || opts.Offline != null ||
+                    opts.RetryPages != null || opts.DryRun || opts.AllNotebooks || opts.NotebookName != null ||
+                    opts.SectionName != null || opts.PageName != null || opts.ExportFormat != null ||
+                    opts.CheckpointDirectory != null || opts.Debug || opts.IgnoreErrors)
+                    throw new InvalidDataException("Use --audit SESSION without retry or export options.");
+                return new RetrySession(opts.AuditPath, mode: RetrySession.Mode.Inspect).Audit();
+            }
             if (((opts.RetryPages != null || opts.DryRun || opts.Offline != null) && opts.RetryPath == null) ||
                 (opts.RetryPath != null && (string.IsNullOrWhiteSpace(opts.RetryPath) || opts.AllNotebooks ||
                 opts.NotebookName != null || opts.SectionName != null || opts.PageName != null ||

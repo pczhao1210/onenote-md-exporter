@@ -318,7 +318,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return report;
         }
 
-        private static readonly Regex ResourceLink = new(@"(?<=[(<""'])[^()<>""'\s]*[a-f0-9]{32}\.[A-Za-z0-9]+(?=[)>""'])");
+        private static readonly Regex ResourceLink = new(@"(?<=[(<""'])[^()<>""'\s]*[a-f0-9]{32}(?:\.[A-Za-z0-9]+)?(?=[)>""'])");
 
         private IEnumerable<string> LinkedResources(string note, string directory)
         {

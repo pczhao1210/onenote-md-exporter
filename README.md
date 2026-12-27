@@ -58,6 +58,20 @@ Exit codes: 0 complete, 1 invalid options/configuration, 2 OneNote startup failu
 3 page errors, 4 incomplete selection/validation, 5 interrupted notebook or I/O failure.
 `--ignore-errors` continues with later notebooks without masking failures.
 
+### Audit a Markdown export without Office
+
+```powershell
+.\OneNoteMdExporter.exe --audit "D:\Exports\md\MyNotebook-..."
+```
+
+Pass the main session folder or its summary. This read-only check runs without OneNote, Word,
+Pandoc or logging. It reads every listed note, including unflagged pages, and reports 1-based page
+numbers for existing issues, temporary image paths, missing or empty local images and GUID resources,
+and mismatched note or resource checksums where available. It checks files, not visual fidelity or
+external URLs. A local edit may legitimately change a checksum. Exit `0` means the checks passed
+and the summary is complete; `3` means pages need review, `4` an otherwise incomplete report.
+Audit does not change eligibility for retry or modify the summary. Joplin RAW is not supported.
+
 ### Repair flagged Markdown pages in place
 
 Use `--retry` for an existing **Obsidian or portable Markdown** export, not a Joplin RAW directory.

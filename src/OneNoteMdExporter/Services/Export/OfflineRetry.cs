@@ -169,17 +169,22 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             return links;
         }
 
+        private static bool EndsOutsideCode(string text, string suffix)
+        {
+            var outsideCode = false;
+            ConverterService.OutsideCode(text, part =>
+            {
+                outsideCode = part.EndsWith(suffix, StringComparison.Ordinal);
+                return part;
+            });
+            return outsideCode;
+        }
+
         private static Match RecoveryTail(string text)
         {
             var tail = Appendix.Match(text);
-            var outsideCode = false;
-            if (tail.Success)
-                ConverterService.OutsideCode(text, part =>
-                {
-                    outsideCode |= part.EndsWith(tail.Value, StringComparison.Ordinal);
-                    return part;
-                });
-            if (!outsideCode) throw new InvalidDataException("Missing unambiguous recovery appendix.");
+            if (!tail.Success || !EndsOutsideCode(text, tail.Value))
+                throw new InvalidDataException("Missing unambiguous recovery appendix.");
             return tail;
         }
 
@@ -220,14 +225,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             int restored = 0, upgraded = 0, count = 0;
             if (styling)
             {
-                var previews = links.Where(l => l.Value.Type == "Preview").ToList();
-                if (previews.Count != 1 || metrics.PdfFallbacks != 1 || metrics.OriginalsRecovered != 0 ||
+                var previews = links.Where(l => l.Value.Type == "Preview").Select(l => l.Key).ToArray();
+                if (previews is not [var preview] || metrics.PdfFallbacks != 1 || metrics.OriginalsRecovered != 0 ||
                     metrics.ImagesExpected != metrics.ImagesReferenced || string.IsNullOrWhiteSpace(text) ||
-                    links.Values.Any(r => r.Type == "Image" && !WordImage.IsMatch(r.Name)) ||
-                    retry != text + $"\n\n[OneNote page (PDF)]({previews[0].Key})\n")
+                    links.Values.Any(r => r.Type == "Image" && !WordImage.IsMatch(r.Name)))
                     throw new InvalidDataException("Styling fallback needs an unchanged body, complete images and a verified PDF.");
+                var suffix = $"\n\n[OneNote page (PDF)]({preview})\n";
+                if (retry != text + suffix || !EndsOutsideCode(retry, suffix))
+                    throw new InvalidDataException("Different body or inactive PDF link.");
                 text = retry;
-                used.Add(previews[0].Key);
+                used.Add(preview);
             }
             else if (placeholder)
             {

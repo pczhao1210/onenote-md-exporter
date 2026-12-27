@@ -681,6 +681,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(File.ReadAllText(note), Does.Not.Contain("[OneNote original]").And.Not.Contain("./media/image2.png")
                 .And.Contain($"before ![&#96;detail&#96;](../resources/{page.Resources[2].Id}.png) after"));
             Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "backup", "output", page.Path)), Is.EqualTo(before));
+            Assert.That(new RetrySession(root, mode: RetrySession.Mode.Inspect).Audit(), Is.Zero);
             Assert.Throws<InvalidDataException>(() => new RetrySession(root, "1", RetrySession.Mode.Offline));
         }
 
@@ -710,6 +711,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         [TestCase("other transformation")]
         [TestCase("truncated PDF")]
         [TestCase("wrong image count")]
+        [TestCase("PDF in code")]
         public void OfflineRetry_StylingOnlyNeedsIdenticalBodyVerifiedMediaAndPdf(string failure)
         {
             var (source, page) = OfflineFixture();
@@ -718,6 +720,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             var file = Path.Combine(root, "output", page.Path);
             var candidate = Path.Combine(source, "output", page.Path);
             var text = $"Original ![image](../resources/{image.Id}.png)";
+            if (failure == "PDF in code") text += "\n```\n";
             File.WriteAllText(file, text);
             File.WriteAllText(candidate, (failure == "body" ? "different " : "") + text +
                 $"\n\n[OneNote page (PDF)](../resources/{pdf.Id}.pdf)\n");
@@ -868,6 +871,59 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                 <img src="./media/image7.png">
                 ```
                 """;
+        }
+
+        [Test]
+        public void Audit_ScansUnflaggedLegacyNotesWithoutWritingOrFollowingCodeExamples()
+        {
+            var (_, page) = OfflineFixture();
+            var summary = Path.Combine(root, "export-summary.json");
+            var image = page.Resources.First();
+            var path = Path.Combine(root, "output", page.Path);
+            var legacy = page with { Issues = [], Resources = [], Metrics = null, Sha256 = null };
+            File.WriteAllText(summary, JsonSerializer.Serialize(new NotebookExportResult
+            {
+                Format = "md", Pages = [legacy], PagesExpected = 1, PagesWritten = 1
+            }));
+            var text = $"![image](../resources/{image.Id}.png)\n`![example](./media/image2.png)`\n" +
+                "\\<img src='media/image3.jpg' /\\>\n~~~\n<img src='media/image4.jpg'>\n~~~\n";
+            File.WriteAllText(path, text);
+            var audit = new RetrySession(root, mode: RetrySession.Mode.Inspect);
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().ToArray();
+            var before = files.Select(ExportServiceBase.FileHash).ToArray();
+            Assert.That(audit.Audit(), Is.Zero);
+            Assert.That(Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(), Is.EqualTo(files));
+            Assert.That(files.Select(ExportServiceBase.FileHash), Is.EqualTo(before));
+            Assert.That(Directory.Exists(audit.Staging), Is.False);
+            Assert.That(office.ReadIds, Is.Empty);
+            File.WriteAllText(path, text + "<img alt='`old` > new' src='./media/image5.jpg'>");
+            Assert.That(audit.Audit(), Is.EqualTo(3));
+            File.WriteAllText(path, text + $"[PDF](../resources/{Guid.NewGuid():N}.pdf)");
+            Assert.That(audit.Audit(), Is.EqualTo(3));
+            File.WriteAllText(path, text + "![outside](../../export-summary.json)");
+            Assert.That(audit.Audit(), Is.EqualTo(3));
+            File.Delete(path);
+            Assert.That(audit.Audit(), Is.EqualTo(3));
+        }
+
+        [Test]
+        public void Audit_ValidatesActualNoteAndResourceHashesInCleanReport()
+        {
+            office.AddLinkedContent = true;
+            office.Placeholder = "README";
+            office.ExtraXml = "<InsertedFile preferredName='README'><Data>AQID</Data></InsertedFile>";
+            var book = new Notebook { Title = "Audit", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            var audit = new RetrySession(book.SessionFolder, mode: RetrySession.Mode.Inspect);
+            Assert.That(audit.Audit(), Is.Zero);
+            var page = result.Pages.Single();
+            var note = Path.Combine(book.ExportFolder, page.Path);
+            var bytes = File.ReadAllBytes(note);
+            File.AppendAllText(note, "edit");
+            Assert.That(audit.Audit(), Is.EqualTo(3));
+            File.WriteAllBytes(note, bytes);
+            File.AppendAllText(Path.Combine(book.ExportFolder, page.Resources.First().Path), "tampered");
+            Assert.That(audit.Audit(), Is.EqualTo(3));
         }
 
         private sealed class TestMarkdown(bool portable) : MdExportService(portable)

@@ -107,6 +107,7 @@ Open the synced notebook in desktop OneNote. Replace `1,7` with the flagged page
 - Candidates and their report are staged in `retry-<id>/` beside the original `output/`. Only verified notes replace their original paths. Identical resources keep their existing names and are counted as `ReusedResources`. Existing resources are never overwritten.
 - A GUID-named resource linked by a replaced note or a note in an earlier `retry-*/backup/` moves to the new backup only if no current note or report entry mentions it. This check includes URL-encoded links and HTML character references. The old summary, replaced notes and moved resources are in `retry-<id>/backup/`; to restore, close the vault and copy the backup contents back to the session, newest retry first. Only import the original `output/`, not the retry folder.
 - Unresolved warnings, unavailable IDs, fewer images or attachments than the report records, and detected local edits leave the old notes intact. Inspect the retry report, remaining candidates and log. New reports use note hashes; older ones rely on modification time, which cannot detect every edit. Exit code `3` means flagged pages remain in the original report, even if a selected subset succeeded.
+- For an unresolved attachment, an online retry must copy a matching file for each filename placeholder and retain at least the prior image reference count, even when the original XML reported zero files and images. A disappearing placeholder alone is not a successful recovery.
 
 #### Verify and repair from a previous retry without Office
 

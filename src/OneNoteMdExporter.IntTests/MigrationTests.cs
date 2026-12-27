@@ -547,6 +547,72 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "export-summary.json")), Does.Contain("fewer media"));
         }
 
+        [TestCase(null, false)]
+        [TestCase("Other.xlsx", false)]
+        [TestCase("Budget.xlsx", false)]
+        [TestCase("Other.xlsx", true)]
+        [TestCase("Budget.xlsx", true)]
+        public void Retry_RequiresTheOriginalWorkbookEvenIfThePlaceholderDisappears(string replacement, bool legacy)
+        {
+            office.AddLinkedContent = true;
+            office.Placeholder = "Budget.xlsx";
+            office.OriginalData = [];
+            var book = new Notebook { Title = "Workbook", OneNoteId = "book" };
+            var original = new MdExportService().ExportNotebook(book);
+            var session = book.SessionFolder;
+            var output = book.ExportFolder;
+            var old = original.Pages.Single();
+            Assert.That(old.Issues, Does.Contain("Unresolved attachment placeholder."));
+            Assert.That(old.Metrics.FilesExpected, Is.Zero);
+            Assert.That(old.Metrics.ImagesExpected, Is.Zero);
+            Assert.That(old.Metrics.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(office.ReadIds, Has.Count.EqualTo(2));
+            if (legacy)
+            {
+                original.Pages[0] = old with { Metrics = null, Resources = null };
+                File.WriteAllText(Path.Combine(session, "export-summary.json"), JsonSerializer.Serialize(original));
+            }
+
+            office.AddLinkedContent = replacement != null;
+            office.Placeholder = replacement;
+            office.OriginalData = null;
+            if (replacement != null)
+                office.ExtraXml = $"<InsertedFile preferredName='{replacement}'><Data>AQID</Data></InsertedFile>";
+            var retry = new RetrySession(session);
+            var result = retry.Run([book]);
+            var path = Path.Combine(output, old.Path);
+            if (replacement == "Budget.xlsx")
+            {
+                Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+                Assert.That(File.ReadAllText(path), Does.Contain("[Budget.xlsx]("));
+                Assert.That(ExportServiceBase.FileHash(Path.Combine(retry.Staging, "backup", "output", old.Path)), Is.EqualTo(old.Sha256));
+                Assert.That(new RetrySession(session, mode: RetrySession.Mode.Inspect).Audit(), Is.Zero);
+            }
+            else
+            {
+                Assert.That(result.Complete, Is.False);
+                Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "export-summary.json")), Does.Contain("original attachment placeholders"));
+                Assert.That(ExportServiceBase.FileHash(path), Is.EqualTo(old.Sha256));
+            }
+        }
+
+        [Test]
+        public void Retry_RejectsDroppedWorkbookPreviewsEvenWhenTheSourceCountWasZero()
+        {
+            office.AddLinkedContent = true;
+            office.Placeholder = "Budget.xlsx";
+            office.OriginalData = [];
+            var book = new Notebook { Title = "Workbook", OneNoteId = "book" };
+            var first = new MdExportService().ExportNotebook(book);
+            var old = first.Pages.Single();
+            var retry = new RetrySession(book.SessionFolder);
+            var candidate = new Page(new Section(book)) { OneNoteId = old.OneNoteId, ImageReferences = 9 };
+            candidate.Attachements.Add(new Attachement(candidate)
+                { Type = AttachementType.File, OneNotePreferredFileName = office.Placeholder });
+            retry.CheckMediaCounts(candidate);
+            Assert.That(candidate.Issues.Single(), Does.Contain("fewer image references").And.Contain("9/10"));
+        }
+
         [TestCase("![still used]({0}/a{1} \"title\")")]
         [TestCase("![still used]({0}/%61{1} \"title\")")]
         [TestCase("<img src=\"{0}/&#x61;{1}\">")]
@@ -1022,7 +1088,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             public System.Collections.Generic.List<string> ReadIds { get; } = [];
             public System.Collections.Generic.List<string> PublishedIds { get; } = [];
 
-            private static void AddLinksAndMath(string path, string placeholder)
+            private static void AddLinksAndMath(string path, string placeholder, string target = "p1")
             {
                 using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
                 void Edit(string name, Action<XElement> edit)
@@ -1046,7 +1112,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         new XElement(m + "e", Run(m, "x")), new XElement(m + "sup", Run(m, "2")))))));
                 Edit("word/_rels/document.xml.rels", doc => doc.Add(new XElement(doc.Name.Namespace + "Relationship",
                     new XAttribute("Id", "reviewLink"), new XAttribute("Type", r.NamespaceName + "/hyperlink"),
-                    new XAttribute("TargetMode", "External"), new XAttribute("Target", "onenote:#Long&page-id=%7Bp1%7D"))));
+                    new XAttribute("TargetMode", "External"), new XAttribute("Target", $"onenote:#Long&page-id=%7B{target}%7D"))));
             }
 
             protected override object Invoke(MethodInfo method, object[] args)
@@ -1092,7 +1158,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         else
                         {
                             File.Copy(Path.Combine(AppContext.BaseDirectory, "Resources", "test.docx"), (string)args[1]);
-                            if ((string)args[0] == BrokenPage) AddLinksAndMath((string)args[1], "lost.txt");
+                            if ((string)args[0] == BrokenPage) AddLinksAndMath((string)args[1], "more", "missing");
                             else if (AddLinkedContent) AddLinksAndMath((string)args[1], Placeholder);
                         }
                         break;

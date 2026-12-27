@@ -201,7 +201,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             if (merged && (!HasAppendedOriginals(old) || !HasAppendedOriginals(page) || old.Sha256 != page.Sha256 ||
                 old.Metrics != metrics || old.Resources == null || !old.Resources.SequenceEqual(page.Resources)))
                 throw new InvalidDataException("Current page does not match the previously merged retry.");
-            var placeholder = page.Issues is ["Unresolved attachment placeholder."];
+            var placeholder = page.Issues is [ExportServiceBase.UnresolvedAttachment];
             var styling = page.Issues is ["XML preprocessing failed, publishing the original page: 0x80042001"] &&
                 page.Notices is ["OneNote rejected XML (0x80042001) through styling."];
             var mismatch = $"Image mismatch or invalid media: OneNote={metrics.ImagesExpected}, exported references={metrics.ImagesReferenced}.";

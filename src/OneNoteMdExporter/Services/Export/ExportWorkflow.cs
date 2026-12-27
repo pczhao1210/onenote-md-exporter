@@ -141,7 +141,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                         if (!File.Exists(retry?.OriginalPath(target.OneNoteId) ?? GetPageMdFilePath(target)))
                             page.Warn($"Broken link to {target.Title}");
                     if (HasUnresolvedAttachment(body, page.FileAttachements.Select(a => a.FriendlyFileName)))
-                        page.Warn("Unresolved attachment placeholder.");
+                        page.Warn(UnresolvedAttachment);
                 }
                 result.Pages.Add(new ExportedPage(page.Id, page.OneNoteId, page.Title, page.Author,
                     Path.GetRelativePath(notebook.ExportFolder, path), page.CreationDate, page.LastModificationDate,

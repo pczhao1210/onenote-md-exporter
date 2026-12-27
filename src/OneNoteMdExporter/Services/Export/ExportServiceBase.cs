@@ -708,17 +708,34 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private static string PlaceholderName(Match match)
             => NormalizeName(WebUtility.HtmlDecode(Regex.Replace(match.Groups["fileName"].Value, @"\\([!-/:-@\[-`{-~])", "$1")));
 
+        internal const string UnresolvedAttachment = "Unresolved attachment placeholder.";
+
         internal static bool HasUnresolvedAttachment(string markdown, IEnumerable<string> files)
+            => AttachmentPlaceholders(markdown, files).Count != 0;
+
+        internal static bool MissingPlaceholderFiles(string original, IEnumerable<string> copied)
+        {
+            var available = copied.Select(NormalizeName).ToList();
+            foreach (var name in AttachmentPlaceholders(original, []))
+            {
+                var index = available.FindIndex(file => name.Equals(file, StringComparison.OrdinalIgnoreCase));
+                if (index < 0) return true;
+                available.RemoveAt(index);
+            }
+            return false;
+        }
+
+        private static List<string> AttachmentPlaceholders(string markdown, IEnumerable<string> files)
         {
             var names = files.Select(NormalizeName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var found = false;
+            var found = new List<string>();
             ConverterService.OutsideCode(markdown, text =>
             {
                 foreach (Match match in Placeholder.Matches(text))
                 {
                     var name = PlaceholderName(match);
                     if (names.Contains(name) || Regex.IsMatch(name, @"^[^<>:""/\\|?*]+\.[\p{L}\p{N}_+-]{1,16}$"))
-                        found = true;
+                        found.Add(name);
                 }
                 return text;
             });

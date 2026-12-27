@@ -147,6 +147,21 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
             if (page.ExpectedImages < images || page.FileAttachements.Count < files)
                 page.Warn($"Retry has fewer media than the original report: images {page.ExpectedImages}/{images}, files {page.FileAttachements.Count}/{files}. Check OneNote sync.");
+
+            // The original XML counts can both be zero even when Word showed a workbook and previews.
+            if (!old.Issues.Contains(ExportServiceBase.UnresolvedAttachment)) return;
+            var path = OriginalPath(page.OneNoteId);
+            if (!File.Exists(path))
+            {
+                page.Warn("Cannot verify attachment placeholders without the original note.");
+                return;
+            }
+            var original = File.ReadAllText(path);
+            if (ExportServiceBase.MissingPlaceholderFiles(original, page.FileAttachements.Select(a => a.FriendlyFileName)))
+                page.Warn("Retry did not recover all filenames from the original attachment placeholders.");
+            var references = old.Metrics?.ImagesReferenced ?? ExportServiceBase.InspectImages(original, page.Warn).Count;
+            if (page.ImageReferences < references)
+                page.Warn($"Retry has fewer image references than the original note: {page.ImageReferences}/{references}.");
         }
 
         internal void IndexResources(Page page, string directory)

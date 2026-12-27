@@ -24,7 +24,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     public abstract partial class ExportServiceBase : IExportService
     {
         private static readonly Regex HtmlImageTagRegex = new(
-            @"<img\b[^>]*>",
+            ConverterService.ImageTag,
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex HtmlImageSourceRegex = new(
@@ -987,7 +987,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var alt = altMatch.Success
                     ? WebUtility.HtmlDecode(GetFirstSuccessfulGroup(altMatch, "double", "single", "unquoted").Value)
                     : Path.GetFileNameWithoutExtension(imageAttachment.FriendlyFileName);
-                return $"![{EscapeLabel(alt)}]({FormatMarkdownImageDestination(attachmentReference)})";
+                return $"![{EscapeLabel(alt).Replace("`", "&#96;")}]({FormatMarkdownImageDestination(attachmentReference)})";
             }));
             return allImagesExported;
         }

@@ -37,39 +37,35 @@ namespace alxnbl.OneNoteMdExporter.Helpers
 
                 var thumbnailWidth = Math.Min(32, image.Width);
                 var thumbnailHeight = Math.Min(32, image.Height);
-                using var thumbnail = new Bitmap(image, new Size(thumbnailWidth, thumbnailHeight));
                 var hasVisiblePixel = false;
-                var hasNonWhitePixel = false;
-
-                for (var y = 0; y < thumbnail.Height; y++)
+                var frames = image.RawFormat.Guid == ImageFormat.Gif.Guid
+                    ? image.GetFrameCount(FrameDimension.Time) : 1;
+                for (var frame = 0; frame < frames; frame++)
                 {
-                    for (var x = 0; x < thumbnail.Width; x++)
+                    if (frame > 0) image.SelectActiveFrame(FrameDimension.Time, frame);
+                    using var thumbnail = new Bitmap(image, new Size(thumbnailWidth, thumbnailHeight));
+                    int minAlpha = 255, maxAlpha = 0;
+                    for (var y = 0; y < thumbnail.Height; y++)
                     {
-                        var pixel = thumbnail.GetPixel(x, y);
-                        if (pixel.A <= 8)
-                            continue;
-
-                        hasVisiblePixel = true;
-                        if (pixel.R < 250 || pixel.G < 250 || pixel.B < 250)
-                            hasNonWhitePixel = true;
+                        for (var x = 0; x < thumbnail.Width; x++)
+                        {
+                            var pixel = thumbnail.GetPixel(x, y);
+                            minAlpha = Math.Min(minAlpha, pixel.A);
+                            maxAlpha = Math.Max(maxAlpha, pixel.A);
+                            if (pixel.A <= 8) continue;
+                            hasVisiblePixel = true;
+                            if (pixel.R < 250 || pixel.G < 250 || pixel.B < 250)
+                                return true;
+                        }
                     }
+                    // White artwork on transparency is visible against a dark background.
+                    if (frames > 1 && maxAlpha - minAlpha > 64) return true;
                 }
 
-                if (!hasVisiblePixel)
-                {
-                    possiblePlaceholder = true;
-                    error = "The extracted image is fully transparent.";
-                    return false;
-                }
-
-                if (!hasNonWhitePixel)
-                {
-                    possiblePlaceholder = true;
-                    error = "The extracted image is blank or entirely white.";
-                    return false;
-                }
-
-                return true;
+                possiblePlaceholder = true;
+                error = hasVisiblePixel ? "The extracted image is blank or entirely white."
+                                        : "The extracted image is fully transparent.";
+                return false;
             }
             catch (Exception ex) when (
                 ex is ArgumentException

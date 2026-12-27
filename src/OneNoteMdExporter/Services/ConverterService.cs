@@ -142,12 +142,16 @@ namespace alxnbl.OneNoteMdExporter.Services
             mdFileContent = OutsideCode(mdFileContent, text => ProcessText(text, useHtmlStyling));
         }
 
+        internal const string ImageTag = @"<(?i:img)\b(?:[^>""']|""[^""]*""|'[^']*')*>";
+
         internal static string OutsideCode(string markdown, Func<string, string> transform)
         {
             var output = new System.Text.StringBuilder();
             var start = 0;
-            foreach (Match block in Regex.Matches(markdown, @"(?ms)^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\k<fence>[ \t]*\r?$|\z)|(?<ticks>`+)[^\r\n]*?\k<ticks>"))
+            foreach (Match block in Regex.Matches(markdown, @"(?ms)^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\k<fence>[ \t]*\r?$|\z)|(?<ticks>`+)[^\r\n]*?\k<ticks>|(?<image>" + ImageTag + ")"))
             {
+                // A Pandoc alt attribute may contain backticks. Consume the whole tag before looking for code.
+                if (block.Groups["image"].Success) continue;
                 output.Append(transform(markdown[start..block.Index])).Append(block.Value);
                 start = block.Index + block.Length;
             }

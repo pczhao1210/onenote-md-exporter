@@ -166,6 +166,31 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void PandocImage_HandlesBackticksInAltWithoutRewritingCode()
+        {
+            var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
+            File.WriteAllText(Path.Combine(media.FullName, "image14.svg"), "<svg/>");
+            var sample = "`<img src=\"./media/code.svg\">`\n```html\n<img src='./media/example.svg'>\n```\n";
+            var md = sample + "<img src=\"./media/image14.svg\" alt=\"a `term` > b\" />\n" +
+                "<table><tr><td><img src='./media/image14.svg' alt='`a` and `b`'></td></tr></table>";
+            Assert.That(new MdExportService().ExtractImagesToResourceFolder(page, ref md, true), Is.True);
+            Assert.That(md, Does.StartWith(sample).And.Not.Contain("./media/image14.svg"));
+            Assert.That(page.ImageReferences, Is.EqualTo(2));
+            Assert.That(md.Split(page.ImageAttachements.Single().Id), Has.Length.EqualTo(3));
+        }
+
+        [TestCase("R0lGODlhEAAQAIEAAAAAAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJDgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAkOAAAALAAAAAAQABAAgQAAAP8AAAAAAAAAAAgzAAEIHEiwoMGDBgMoXMgwQMGGEB9CZChxosKKFjFO1BiRoMWFHBuGpOjxo0OEKFOqXBkQADs=")]
+        [TestCase("R0lGODlhEAAQAIEAAAAAAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJDgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAkOAAAALAAAAAAQABAAgQAAAP///wAAAAAAAAgzAAEIHEiwoMGDBgMoXMgwQMGGEB9CZChxosKKFjFO1BiRoMWFHBuGpOjxo0OEKFOqXBkQADs=")]
+        [Platform("Win")]
+        public void AnimatedGif_InspectsLaterFramesOnLightAndDarkBackgrounds(string encoded)
+        {
+            Directory.CreateDirectory(testRoot);
+            var path = Path.Combine(testRoot, "animated.gif");
+            File.WriteAllBytes(path, Convert.FromBase64String(encoded));
+            Assert.That(ImageValidationHelper.TryValidate(path, out var error), Is.True, error);
+        }
+
+        [Test]
         public void MixedTableAndCode_RewritesRealReferencesOnly()
         {
             var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));

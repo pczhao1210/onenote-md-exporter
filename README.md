@@ -38,7 +38,8 @@ downscaled image (at least half size, same aspect ratio) counts as present only 
 uniquely matches one original and the counts then match exactly; the note keeps Word's copy and
 `Notices` records the match. An exact count and content match after recovery is also reported in
 `Notices`; ambiguous matches remain issues. Compare recovered images with the PDF. A tiny, white or transparent image is accepted
-as-is only when it matches the source bytes. Unreadable media is still reported.
+as-is only when it matches the source bytes. For animated GIFs the validator checks later frames
+and white artwork on transparency, not just the opening frame against white. Unreadable media is still reported.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
 The `Pages` list in the report maps original OneNote IDs and titles to exported paths and
 source backup IDs. A successful report is not a substitute for opening the imported notes.
@@ -86,7 +87,7 @@ directory and file type. Attached files must also have identical names. See `Res
 
 - With the default GFM converter, Word equations become `$...$` / `$$...$$` LaTeX where Pandoc recognizes them. Rendering depends on the reader.
 - Used OneNote tags are recorded in Markdown properties and as native Joplin tags. Text tasks become checkboxes.
-- Images in HTML tables keep HTML `src` links. The Obsidian profile also appends clickable Markdown links to those resources because vault readers may not resolve local HTML images. Attachments with no matching inline placeholder are appended and reported. A failed Word/Pandoc conversion attempts to retain text, original images and files, and still reports an incomplete page.
+- Images in HTML tables keep HTML `src` links. Backticks in Pandoc image descriptions do not turn part of a tag into code. The Obsidian profile also appends clickable Markdown links to those resources because vault readers may not resolve local HTML images. Attachments with no matching inline placeholder are appended and reported. A failed Word/Pandoc conversion attempts to retain text, original images and files, and still reports an incomplete page.
 - `AttachPdfFallback` (default `true`) asks OneNote to publish the original page as a PDF for detected ink, failed media, XML preprocessing failure or incomplete conversion. This is a visual copy, not handwriting recognition. A failed XML preprocessing step remains a warning even if the PDF succeeds.
 - `PreserveSourceXml`, `PreserveSourceDocx` and `PreserveSourcePdf` (default `false`) save original page exports under `sources/` next to `output/`. These files are not imported automatically. They may contain private metadata, local paths and personal content. Allow extra disk space and do not share the session directory.
 

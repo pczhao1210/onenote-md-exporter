@@ -26,7 +26,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder, session));
             if (Path.GetDirectoryName(path) != session || !Regex.IsMatch(Path.GetFileName(path), @"\Aretry-[a-f0-9]{32}\z"))
                 throw new InvalidDataException("Offline input must be a retry-<id> folder directly inside this session.");
-            var source = new RetrySession(path);
+            var source = new RetrySession(path, mode: Mode.Inspect);
             if (source.session != path || string.IsNullOrWhiteSpace(report.NotebookId) ||
                 source.report.NotebookId != report.NotebookId || source.report.Format != report.Format ||
                 source.report.PagesWritten != source.report.PagesExpected ||
@@ -71,7 +71,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     {
                         var copy = Path.Combine(Staging, "output", resource.Path);
                         Directory.CreateDirectory(Path.GetDirectoryName(copy));
-                        if (!File.Exists(copy)) File.Copy(Path.Combine(source.output, resource.Path), copy);
+                        var from = page.Issues.Count == 0 ? output : source.output;
+                        if (!File.Exists(copy)) File.Copy(Path.Combine(from, resource.Path), copy);
                         if (ExportServiceBase.FileHash(copy) != resource.Sha256)
                             throw new InvalidDataException("Resource changed while staging offline retry.");
                     }
@@ -86,12 +87,42 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             attempt.RefreshResourceTotals();
             Console.WriteLine($"Verified {attempt.PagesWritten}/{Selected.Count}; blocked {attempt.PagesOnError}.");
             if (preview) return attempt;
-            if (attempt.PagesWritten == 0) return report;
+            if (attempt.PagesWritten == 0) return attempt;
             File.WriteAllText(Path.Combine(Staging, "export-summary.json"),
                 JsonSerializer.Serialize(attempt, new JsonSerializerOptions { WriteIndented = true }));
             var updated = Merge(attempt, verified);
             Console.WriteLine($"Backup: {Path.Combine(Staging, "backup")}. Remaining flagged pages: {updated.PagesOnError}.");
-            return updated;
+            return updated.Complete && !attempt.Complete ? attempt : updated;
+        }
+
+        private static bool HasAppendedOriginals(ExportedPage page) =>
+            page.Metrics is { OriginalsRecovered: > 0, ImagesReferenced: > 0 } metrics &&
+            metrics.ImagesExpected - metrics.ImagesReferenced == metrics.OriginalsRecovered &&
+            page.Notices is [var notice] && notice == ExportServiceBase.AppendedOriginalsNotice(metrics.OriginalsRecovered);
+
+        private string BackupPath(string retry, string relative)
+        {
+            var path = Path.Combine(Path.GetFileName(retry), "backup", "output", Relative(relative));
+            var file = Path.Combine(session, path);
+            CheckFile(file);
+            for (var dir = Path.GetDirectoryName(file); dir != session; dir = Path.GetDirectoryName(dir))
+                CheckDirectory(dir);
+            return file;
+        }
+
+        // A later merge may have moved an earlier note's last reference into its own backup.
+        private string FindOriginal(string relative)
+        {
+            CheckDestination(relative);
+            var current = Path.Combine(output, relative);
+            if (File.Exists(current)) return current;
+            foreach (var retry in Directory.EnumerateDirectories(session, "retry-*"))
+            {
+                if (!Regex.IsMatch(Path.GetFileName(retry), @"\Aretry-[a-f0-9]{32}\z")) continue;
+                var saved = BackupPath(retry, relative);
+                if (File.Exists(saved)) return saved;
+            }
+            throw new InvalidDataException("Original resource missing from output and retry backups.");
         }
 
         private static string ResourceLinkFor(string note, string resource)
@@ -123,7 +154,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 CheckDestination(relative);
                 var saved = Path.Combine(source.output, relative);
                 if (ExportServiceBase.FileHash(saved) != item.Sha256 ||
-                    (item.Type == "Image" || File.Exists(current)) && ExportServiceBase.FileHash(current) != item.Sha256)
+                    saved != current && (item.Type == "Image" || File.Exists(current)) && ExportServiceBase.FileHash(current) != item.Sha256)
                     throw new InvalidDataException($"Resource checksum mismatch: {item.Id}");
                 if (File.Exists(current)) reused.Add(item.Id);
                 if (item.Type == "Preview") ExportServiceBase.VerifyPdf(saved);
@@ -161,24 +192,28 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 old.Metrics != null && (old.Metrics.ImagesExpected != metrics.ImagesExpected ||
                     old.Metrics.FilesExpected != 0 || old.Metrics.InternalLinks != 0 || old.Metrics.PdfFallbacks > metrics.PdfFallbacks))
                 throw new InvalidDataException("No matching unchanged retry page with image-only evidence.");
+            var merged = old.Issues.Count == 0;
+            if (merged && (!HasAppendedOriginals(old) || !HasAppendedOriginals(page) || old.Sha256 != page.Sha256 ||
+                old.Metrics != metrics || old.Resources == null || !old.Resources.SequenceEqual(page.Resources)))
+                throw new InvalidDataException("Current page does not match the previously merged retry.");
             var placeholder = page.Issues is ["Unresolved attachment placeholder."];
             var mismatch = $"Image mismatch or invalid media: OneNote={metrics.ImagesExpected}, exported references={metrics.ImagesReferenced}.";
-            if (!placeholder && (!page.Issues.Contains(mismatch) ||
+            if (!merged && !placeholder && (!page.Issues.Contains(mismatch) ||
                 page.Issues.Any(issue => issue != mismatch && !GifWarning.IsMatch(issue))))
                 throw new InvalidDataException("Needs online OneNote retry.");
 
             var path = OriginalPath(page.OneNoteId);
-            var file = source.OriginalPath(page.OneNoteId);
+            var file = merged ? path : source.OriginalPath(page.OneNoteId);
             var hash = ExportServiceBase.FileHash(path);
             if (Modified(old, path) || ExportServiceBase.FileHash(file) != page.Sha256)
                 throw new InvalidDataException("Locally edited note or changed retry candidate.");
-            var text = File.ReadAllText(path);
+            var text = File.ReadAllText(merged ? BackupPath(source.session, page.Path) : path);
             var retry = File.ReadAllText(file);
             if (ExportServiceBase.FileHash(path) != hash || ExportServiceBase.FileHash(file) != page.Sha256 ||
                 ExportServiceBase.HasUnresolvedAttachment(retry, []))
                 throw new InvalidDataException("Changed note or unresolved attachment.");
 
-            var links = VerifyResources(page, source, path, out var reused);
+            var links = VerifyResources(page, merged ? this : source, path, out var reused);
             var used = new HashSet<string>();
             int restored = 0, upgraded = 0, count = 0;
             if (placeholder)
@@ -194,6 +229,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 if (text[..tail.Index] != retry[..candidateTail.Index] ||
                     tail.Groups["embed"].Captures.Any(c => c.Value != "!") ||
                     tail.Groups["image"].Captures.Count != metrics.ImagesExpected ||
+                    merged && candidateTail.Groups["embed"].Captures.Any(c => c.Value != "!") ||
                     candidateTail.Groups["image"].Captures.Count != metrics.OriginalsRecovered ||
                     metrics.PdfFallbacks != 1 || !links.TryGetValue(candidateTail.Groups["pdf"].Value, out var pdf) ||
                     pdf.Type != "Preview")
@@ -207,6 +243,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     var relative = Path.Combine(Path.GetDirectoryName(pdf.Path), name);
                     if (ResourceLinkFor(path, Path.Combine(output, relative)) != link)
                         throw new InvalidDataException("Unexpected legacy resource location.");
+                    if (merged) return FindOriginal(relative);
                     CheckDestination(relative);
                     return Path.Combine(output, relative);
                 }
@@ -219,7 +256,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     !ordered.Where(byHash.ContainsKey).Distinct().SequenceEqual(originals.Select(l => l.Value.Sha256)))
                     throw new InvalidDataException("Original image order differs from retry evidence.");
 
-                text = RepairImageSlots(text[..tail.Index], links, byHash, ordered, metrics, out restored, out upgraded)
+                text = RepairImageSlots(text[..tail.Index], links, byHash, ordered, metrics, merged, out restored, out upgraded)
                     + candidateTail.Groups["preview"].Value;
                 used.Add(candidateTail.Groups["pdf"].Value);
             }
@@ -238,7 +275,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 $"Verified {count} image positions; restored {restored} broken references, upgraded {upgraded} resized images.";
             return (page with
             {
-                Issues = [], Notices = [.. page.Notices ?? [], notice], Resources = resources,
+                Issues = [], Notices = merged ? [notice] : [.. page.Notices ?? [], notice], Resources = resources,
                 Metrics = metrics with { ImagesReferenced = count, OriginalsRecovered = restored,
                     ReusedResources = resources.Count(r => reused.Contains(r.Id)), ResumedPages = 0 },
                 Sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -246,7 +283,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         }
 
         private string RepairImageSlots(string body, Dictionary<string, ExportedResource> links,
-            Dictionary<string, string> originals, string[] order, PageMetrics metrics, out int restored, out int upgraded)
+            Dictionary<string, string> originals, string[] order, PageMetrics metrics, bool merged, out int restored, out int upgraded)
         {
             var slots = new List<(ExportedResource Image, string Hash)>();
             var numbers = new Dictionary<string, string>();
@@ -277,6 +314,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 throw new InvalidDataException("Incomplete image slots or missing anchors.");
 
             var different = slots.Where(s => s.Image != null && s.Hash != s.Image.Sha256).ToList();
+            if (merged && (different.Count != 0 || restored != originals.Count ||
+                !slots.Where(s => s.Image == null).Select(s => s.Hash).SequenceEqual(originals.Keys)))
+                throw new InvalidDataException("Appended originals do not exactly match the missing positions.");
             var targets = different.GroupBy(s => s.Image.Sha256).Select(g =>
                 new ImageValidationHelper.FileImage(g.Key, Path.Combine(output, g.First().Image.Path), g.Count())).ToList();
             var sources = originals.Select(o =>

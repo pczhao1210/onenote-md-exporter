@@ -90,6 +90,12 @@ $prior = "retry-0123456789abcdef0123456789abcdef"
 
 - Offline preview reads notes, resources and both reports but writes nothing. It returns `0` when
   all selected pages can be verified, `3` when any are blocked. Neither mode starts Office or Pandoc.
+- If an older retry **already merged** a note with an `Appended ... unmatched original image(s)`
+  notice, specify that retry folder and explicit main `--retry-pages` numbers. This is an offline-only
+  exception for otherwise unflagged pages. Keep all retry backups: the original note must be in that
+  retry's backup and its resource files may have moved to later backups. Every image position must
+  match by SHA-256. Only verified temporary image tags are replaced, removing the duplicate appendix
+  and keeping the PDF. Preview each group before merging.
 - This is a narrow repair for older exports with a complete ordered `OneNote original` image appendix,
   a PDF and a matching retry manifest, or identical notes with a false attachment warning. It checks
   page identity, timestamps, checksums, unchanged body, Word numbering, repeated images, original order

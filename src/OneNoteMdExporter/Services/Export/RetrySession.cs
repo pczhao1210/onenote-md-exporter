@@ -22,7 +22,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         internal string Staging { get; }
         internal HashSet<string> Selected { get; } = new();
 
-        internal RetrySession(string path, string pageNumbers = null)
+        internal enum Mode { Online, Offline, Inspect }
+
+        internal RetrySession(string path, string pageNumbers = null, Mode mode = Mode.Online)
         {
             path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             session = File.Exists(path) ? Path.GetDirectoryName(path) : path;
@@ -74,13 +76,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 Selected.Clear();
                 foreach (var token in pageNumbers.Split(','))
                 {
-                    if (!int.TryParse(token, out int index) || index < 1 || index > report.Pages.Count ||
-                        report.Pages[index - 1].Issues.Count == 0)
+                    if (!int.TryParse(token, out int index) || index < 1 || index > report.Pages.Count)
                         throw new InvalidDataException($"Not a flagged page number in this report: {token}");
-                    Selected.Add(report.Pages[index - 1].OneNoteId);
+                    var page = report.Pages[index - 1];
+                    if (page.Issues.Count == 0 && !(mode == Mode.Offline && HasAppendedOriginals(page)))
+                        throw new InvalidDataException($"Not a flagged page number in this report: {token}");
+                    Selected.Add(page.OneNoteId);
                 }
             }
-            if (Selected.Count == 0) throw new InvalidDataException("This report has no flagged pages to retry.");
+            if (mode != Mode.Inspect && Selected.Count == 0)
+                throw new InvalidDataException("This report has no flagged pages to retry.");
             Staging = Path.Combine(session, $"retry-{Guid.NewGuid():N}");
         }
 

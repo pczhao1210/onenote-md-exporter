@@ -605,6 +605,65 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(ExportServiceBase.FileHash(note), Is.EqualTo(original));
         }
 
+        [TestCase(null)]
+        [TestCase("tampered backup")]
+        [TestCase("changed report")]
+        [TestCase("edited note")]
+        public void OfflineRetry_RequiresExplicitPageAndExactBackupForPreviouslyAppendedOriginal(string failure)
+        {
+            var (source, page) = OfflineFixture();
+            var note = Path.Combine(root, "output", page.Path);
+            var backup = Path.Combine(source, "backup", "output", page.Path);
+            Directory.CreateDirectory(Path.GetDirectoryName(backup));
+            File.Move(note, backup);
+            var later = Path.Combine(root, $"retry-{Guid.NewGuid():N}", "backup", "output", "resources");
+            Directory.CreateDirectory(later);
+            var name = $"{Guid.NewGuid():N}.png";
+            File.WriteAllText(backup, File.ReadAllText(backup).Replace(
+                $"![OneNote original](../resources/{page.Resources[1].Id}.png)", $"![OneNote original](../resources/{name})"));
+            File.Copy(Path.Combine(root, "output", page.Resources[1].Path), Path.Combine(later, name));
+            if (failure == "tampered backup") File.AppendAllText(Path.Combine(later, name), "other");
+
+            var candidate = Path.Combine(source, "output", page.Path);
+            File.WriteAllText(note, File.ReadAllText(candidate).Replace("[OneNote original]", "![OneNote original]"));
+            File.Delete(candidate);
+            var pdf = page.Resources.Last().Path;
+            File.Move(Path.Combine(source, "output", pdf), Path.Combine(root, "output", pdf));
+            var merged = page with
+            {
+                Issues = [], Notices = ["Appended 1 unmatched original image(s); check placement against the PDF."],
+                Sha256 = ExportServiceBase.FileHash(note)
+            };
+            var report = new NotebookExportResult
+            {
+                NotebookId = "book", Format = "markdown", Pages = [merged], PagesExpected = 1, PagesWritten = 1
+            };
+            File.WriteAllText(Path.Combine(root, "export-summary.json"), JsonSerializer.Serialize(report));
+            if (failure == "changed report") report.Pages[0] = merged with { Sha256 = "changed" };
+            File.WriteAllText(Path.Combine(source, "export-summary.json"), JsonSerializer.Serialize(report));
+            if (failure == "edited note") File.AppendAllText(note, "edit");
+            var before = File.ReadAllText(note);
+            Assert.Throws<InvalidDataException>(() => new RetrySession(root, "1"));
+            Assert.Throws<InvalidDataException>(() => new RetrySession(root, mode: RetrySession.Mode.Offline));
+            var retry = new RetrySession(root, "1", RetrySession.Mode.Offline);
+            Assert.That(retry.Offline(source, true).Complete, Is.EqualTo(failure == null));
+            Assert.That(File.ReadAllText(note), Is.EqualTo(before));
+            var result = retry.Offline(source, false);
+            Assert.That(result.Complete, Is.EqualTo(failure == null));
+            if (failure != null)
+            {
+                Assert.That(File.ReadAllText(note), Is.EqualTo(before));
+                Assert.That(Directory.Exists(retry.Staging), Is.False);
+                return;
+            }
+            Assert.That(result.Pages.Single().Metrics.ImagesReferenced, Is.EqualTo(3));
+            Assert.That(result.Pages.Single().Notices, Has.None.StartsWith("Appended"));
+            Assert.That(File.ReadAllText(note), Does.Not.Contain("[OneNote original]").And.Not.Contain("./media/image2.png")
+                .And.Contain($"before ![&#96;detail&#96;](../resources/{page.Resources[2].Id}.png) after"));
+            Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "backup", "output", page.Path)), Is.EqualTo(before));
+            Assert.Throws<InvalidDataException>(() => new RetrySession(root, "1", RetrySession.Mode.Offline));
+        }
+
         [Test]
         public void OfflineRetry_RollsBackNoteAndNewPdfWhenOldResourceCannotBeBackedUp()
         {

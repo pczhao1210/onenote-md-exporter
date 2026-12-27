@@ -101,7 +101,8 @@ namespace alxnbl.OneNoteMdExporter
                 Console.Error.WriteLine("Use --retry SESSION [--offline retry-ID] [--retry-pages 1,2] [--dry-run] without notebook, format or --resume options.");
                 return 1;
             }
-            var retry = opts.RetryPath == null ? null : new RetrySession(opts.RetryPath, opts.RetryPages);
+            var retry = opts.RetryPath == null ? null : new RetrySession(opts.RetryPath, opts.RetryPages,
+                opts.Offline == null ? RetrySession.Mode.Online : RetrySession.Mode.Offline);
             if (opts.Offline != null) return ExitCode(retry.Offline(opts.Offline, opts.DryRun));
             if (opts.DryRun)
             {

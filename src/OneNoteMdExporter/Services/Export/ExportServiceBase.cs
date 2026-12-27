@@ -862,11 +862,14 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 markdown += $"\n\n{(embed ? "!" : "")}[OneNote original]({GetAttachmentMdReference(original)})\n";
             }
             if (explained)
-                page.Notice($"Appended {page.RecoveredImages} unmatched original image(s); check placement against the PDF.");
+                page.Notice(AppendedOriginalsNotice(page.RecoveredImages));
             else if (gap > 0 || page.RecoveredImages > 0 || page.ImageRecoveryFailures > 0 ||
                 page.ImageAttachements.Any(a => a.SuspectImage != null))
                 page.Warn($"Image mismatch or invalid media: OneNote={images.Count}, exported references={page.ImageReferences}.");
         }
+
+        internal static string AppendedOriginalsNotice(int count) =>
+            $"Appended {count} unmatched original image(s); check placement against the PDF.";
 
         private bool VerifyImageOrder(Page page, string markdown, List<string> order,
             Dictionary<string, ImageValidationHelper.Pair> pairs, Dictionary<string, int> unmatched)

@@ -197,8 +197,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 old.Metrics != metrics || old.Resources == null || !old.Resources.SequenceEqual(page.Resources)))
                 throw new InvalidDataException("Current page does not match the previously merged retry.");
             var placeholder = page.Issues is ["Unresolved attachment placeholder."];
+            var styling = page.Issues is ["XML preprocessing failed, publishing the original page: 0x80042001"] &&
+                page.Notices is ["OneNote rejected XML (0x80042001) through styling."];
             var mismatch = $"Image mismatch or invalid media: OneNote={metrics.ImagesExpected}, exported references={metrics.ImagesReferenced}.";
-            if (!merged && !placeholder && (!page.Issues.Contains(mismatch) ||
+            if (!merged && !placeholder && !styling && (!page.Issues.Contains(mismatch) ||
                 page.Issues.Any(issue => issue != mismatch && !GifWarning.IsMatch(issue))))
                 throw new InvalidDataException("Needs online OneNote retry.");
 
@@ -216,7 +218,18 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var links = VerifyResources(page, merged ? this : source, path, out var reused);
             var used = new HashSet<string>();
             int restored = 0, upgraded = 0, count = 0;
-            if (placeholder)
+            if (styling)
+            {
+                var previews = links.Where(l => l.Value.Type == "Preview").ToList();
+                if (previews.Count != 1 || metrics.PdfFallbacks != 1 || metrics.OriginalsRecovered != 0 ||
+                    metrics.ImagesExpected != metrics.ImagesReferenced || string.IsNullOrWhiteSpace(text) ||
+                    links.Values.Any(r => r.Type == "Image" && !WordImage.IsMatch(r.Name)) ||
+                    retry != text + $"\n\n[OneNote page (PDF)]({previews[0].Key})\n")
+                    throw new InvalidDataException("Styling fallback needs an unchanged body, complete images and a verified PDF.");
+                text = retry;
+                used.Add(previews[0].Key);
+            }
+            else if (placeholder)
             {
                 if (text != retry || metrics.OriginalsRecovered != 0 || metrics.PdfFallbacks != 0 ||
                     metrics.ImagesExpected != metrics.ImagesReferenced)
@@ -268,10 +281,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 count++;
                 return link;
             });
-            if (count != metrics.ImagesExpected || placeholder && used.Count != links.Count)
+            if (count != metrics.ImagesExpected || (placeholder || styling) && used.Count != links.Count)
                 throw new InvalidDataException("Final image or resource count mismatch.");
             var resources = used.Select(link => links[link]).ToList();
-            var notice = placeholder ? "Verified non-file placeholder." :
+            var notice = styling ? ExportServiceBase.StylingFallbackNotice : placeholder ? "Verified non-file placeholder." :
                 $"Verified {count} image positions; restored {restored} broken references, upgraded {upgraded} resized images.";
             return (page with
             {

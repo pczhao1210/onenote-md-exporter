@@ -45,6 +45,8 @@ Diagnostic files stay outside the import directory. Reports can contain private 
 On OneNote error `0x80042001`, the exporter retries temporary copies with fewer XML transformations
 and records the omitted steps. It requests a PDF of the original and skips checkpointing degraded
 conversions. If every changed copy is rejected it publishes the original page and keeps the warning.
+When styling was the **only** change, the fallback can instead be a notice after checking the source
+text in order, media counts, original PDF and final references. Colours and highlighting may differ.
 Double-angle text is flagged as an unresolved attachment only for file-like names or known attachments.
 The `Pages` list in the report maps original OneNote IDs and titles to exported paths and
 source backup IDs. A successful report is not a substitute for opening the imported notes.
@@ -101,6 +103,9 @@ $prior = "retry-0123456789abcdef0123456789abcdef"
   page identity, timestamps, checksums, unchanged body, Word numbering, repeated images, original order
   and final references. Only existing broken HTML image slots are repaired; missing positions are never
   guessed. Windows is required for visual comparison and GIF validation.
+- A prior `0x80042001` retry with **only** the `through styling` notice can also be verified offline.
+  The candidate must match the original note exactly except for the appended PDF link, with a
+  verified PDF, matching image counts and hashes, and no other warnings. Other XML failures stay blocked.
 - Without `--dry-run`, verified candidates use a **new** staging and backup folder. Blocked pages keep
   their originals. The previous retry folder is not consumed. Check the main report afterwards;
   run ordinary online `--retry` for XML problems, missing evidence, pages with attachments or internal

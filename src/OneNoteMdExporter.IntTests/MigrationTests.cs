@@ -288,6 +288,26 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(office.PublishedIds, Is.EqualTo(new[] { "p1", "p1" }));
         }
 
+        [TestCase("Genèse", true, true)]
+        [TestCase("Text absent from the DOCX", true, false)]
+        [TestCase("Genèse", false, false)]
+        public void XmlRejection_StylingOnlyRequiresSourceTextAndPdf(string text, bool pdf, bool complete)
+        {
+            AppSettings.AttachPdfFallback = pdf;
+            AppSettings.CheckpointDirectory = Path.Combine(root, "checkpoints");
+            office.ExtraXml = $"<Outline><OE><T><![CDATA[<span style='color:red'>{text}</span>]]></T></OE></Outline>";
+            var book = new Notebook { Title = "Style", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            var page = result.Pages.Single();
+            Assert.That(result.Complete, Is.EqualTo(complete), string.Join("\n", page.Issues));
+            Assert.That(page.Notices, Has.Some.Contains("through styling"));
+            Assert.That(page.Notices.Any(n => n.Contains("Colours")), Is.EqualTo(complete));
+            Assert.That(page.Metrics.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(page.Metrics.PdfFallbacks, Is.EqualTo(pdf ? 1 : 0));
+            Assert.That(office.PublishedIds, Has.All.EqualTo("p1"));
+            Assert.That(Directory.Exists(AppSettings.CheckpointDirectory), Is.False);
+        }
+
         [Test]
         public void Recovery_MatchesActualDocxMediaAndAddsOnlyOneMissingImage()
         {
@@ -683,6 +703,57 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(Directory.GetFiles(output, "*", SearchOption.AllDirectories).Order(), Is.EqualTo(files));
             Assert.That(files.Select(ExportServiceBase.FileHash), Is.EqualTo(hashes));
             Assert.That(File.ReadAllText(conflict), Is.EqualTo("do not overwrite"));
+        }
+
+        [TestCase(null)]
+        [TestCase("body")]
+        [TestCase("other transformation")]
+        [TestCase("truncated PDF")]
+        [TestCase("wrong image count")]
+        public void OfflineRetry_StylingOnlyNeedsIdenticalBodyVerifiedMediaAndPdf(string failure)
+        {
+            var (source, page) = OfflineFixture();
+            var image = page.Resources[0];
+            var pdf = page.Resources.Last();
+            var file = Path.Combine(root, "output", page.Path);
+            var candidate = Path.Combine(source, "output", page.Path);
+            var text = $"Original ![image](../resources/{image.Id}.png)";
+            File.WriteAllText(file, text);
+            File.WriteAllText(candidate, (failure == "body" ? "different " : "") + text +
+                $"\n\n[OneNote page (PDF)](../resources/{pdf.Id}.pdf)\n");
+            if (failure == "truncated PDF")
+            {
+                var path = Path.Combine(source, "output", pdf.Path);
+                File.WriteAllText(path, "%PDF-1.7");
+                pdf = pdf with { Sha256 = ExportServiceBase.FileHash(path) };
+            }
+            const string issue = "XML preprocessing failed, publishing the original page: 0x80042001";
+            var original = page with { Issues = [issue], Sha256 = null, Metrics = null, Resources = [] };
+            var attempt = original with
+            {
+                Notices = [failure == "other transformation" ? "OneNote rejected XML (0x80042001) through tags."
+                    : "OneNote rejected XML (0x80042001) through styling."],
+                Resources = [image, pdf], Sha256 = ExportServiceBase.FileHash(candidate),
+                Metrics = new PageMetrics(failure == "wrong image count" ? 2 : 1, 1, 0, 0, 1, 0, 0, 0, 0, 1)
+            };
+            foreach (var (dir, entry) in new[] { (root, original), (source, attempt) })
+                File.WriteAllText(Path.Combine(dir, "export-summary.json"), JsonSerializer.Serialize(new NotebookExportResult
+                {
+                    Format = "markdown", NotebookId = "book", PagesExpected = 1, PagesWritten = 1,
+                    PagesOnError = 1, Pages = [entry], Issues = [$"p1 (note): {issue}"]
+                }));
+            var retry = new RetrySession(root);
+            Assert.That(retry.Offline(source, true).Complete, Is.EqualTo(failure == null));
+            Assert.That(File.ReadAllText(file), Is.EqualTo(text));
+            var result = retry.Offline(source, false);
+            Assert.That(result.Complete, Is.EqualTo(failure == null));
+            Assert.That(File.Exists(Path.Combine(root, "output", pdf.Path)), Is.EqualTo(failure == null));
+            Assert.That(File.ReadAllText(file), Is.EqualTo(failure == null ? File.ReadAllText(candidate) : text));
+            if (failure == null)
+            {
+                Assert.That(result.Pages.Single().Notices, Has.Some.Contains("Colours"));
+                Assert.That(File.ReadAllText(Path.Combine(retry.Staging, "backup", "output", page.Path)), Is.EqualTo(text));
+            }
         }
 
         [Test]

@@ -122,11 +122,12 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 page.Resumed = checkpoint?.TryRestore() == true;
                 string pageMd;
                 var conversionFailed = false;
+                var stylingOnly = false;
                 try
                 {
                     pageMd = page.Resumed
                         ? File.ReadAllText(Path.Combine(GetTmpFolder(page), "pandoc", "page.md"))
-                        : PublishAndConvert(page, xmlPageContent);
+                        : PublishAndConvert(page, xmlPageContent, out stylingOnly);
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException ||
                     ex is COMException && ex.HResult != unchecked((int)0x800706BA) && ex.HResult != unchecked((int)0x800706BE))
@@ -159,11 +160,21 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     pageMd = PlainTextFallback(XElement.Parse(xmlPageContentStr));
                     conversionFailed = true;
                 }
+                var textVerified = stylingOnly && !conversionFailed && ContainsSourceText(xmlPageContent, pageMd);
                 if (ink || mediaFailed || conversionFailed || page.XmlFallback)
                     AttachVisualCopy(page, ref pageMd);
 
                 ExportPageAttachments(page, ref pageMd);
                 pageMd = ConverterService.OutsideCode(pageMd, text => links.Convert(page, text, GetPageWikilink, GetPageLinkTarget));
+                if (stylingOnly)
+                {
+                    if (textVerified && !mediaFailed && page.Issues.Count == 0 &&
+                        page.ExpectedImages == page.ImageReferences && page.ExpectedFiles == page.FileAttachements.Count &&
+                        page.Attachements.Any(a => a.Type == AttachementType.Preview))
+                        page.Notice(StylingFallbackNotice);
+                    else
+                        page.Warn("Could not verify text, media and PDF after OneNote rejected styling XML (0x80042001).");
+                }
 
                 WritePageMdFile(page, FinalizePageMdPostProcessing(page, pageMd));
                 if (page.Issues.Count == 0)
@@ -232,13 +243,17 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
         }
 
-        private string PublishAndConvert(Page page, XElement content)
+        internal const string StylingFallbackNotice =
+            "OneNote rejected styling XML (0x80042001); verified original page exported with PDF. Colours or highlighting may differ.";
+
+        private string PublishAndConvert(Page page, XElement content, out bool stylingOnly)
         {
+            stylingOnly = false;
             if (!AppSettings.DisablePageXmlPreProcessing)
             {
                 try
                 {
-                    page.OverrideOneNoteId = PageXmlPreProcessing(page, content);
+                    page.OverrideOneNoteId = PageXmlPreProcessing(page, content, out stylingOnly);
                 }
                 catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
                 {
@@ -316,8 +331,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         //  the modified page is stored in a temporary notebook that will be used to export page in replacement to the original page
         // /!\ Copy a page in the temporary notebook is resource intensive and should be avoided when possible /!\
         /// </summary>
-        private string PageXmlPreProcessing(Page page, XElement content)
+        private string PageXmlPreProcessing(Page page, XElement content, out bool stylingOnly)
         {
+            stylingOnly = false;
             var ns = content.Name.Namespace;
             var steps = new (string Name, Action<XElement> Apply)[]
             {
@@ -355,6 +371,11 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 {
                     page.XmlFallback = true;
                     page.Notice($"OneNote rejected XML (0x80042001) through {steps[last].Name}.");
+                    if (first == last && steps[last].Name == "styling")
+                    {
+                        stylingOnly = true;
+                        return null;
+                    }
                     if (last == first) throw;
                     limit = last;
                     page.Notice($"Retrying XML without {steps[last].Name}.");

@@ -24,11 +24,28 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
+        private static string TextOf(XElement t) => WebUtility.HtmlDecode(Regex.Replace(t.Value, "<[^>]*>", ""));
+
+        private static bool ContainsSourceText(XElement content, string markdown)
+        {
+            var ns = content.Name.Namespace;
+            var body = NormalizeName(WebUtility.HtmlDecode(ImageMarkup.Replace(markdown, "")));
+            var offset = 0;
+            foreach (var t in content.Descendants(ns + "T").Where(t => !t.Ancestors(ns + "Title").Any()))
+            {
+                var text = NormalizeName(TextOf(t));
+                if (text.Length == 0) continue;
+                var start = body.IndexOf(text, offset, StringComparison.Ordinal);
+                if (start < 0) return false;
+                offset = start + text.Length;
+            }
+            return offset > 0;
+        }
+
         private static string PlainTextFallback(XElement content)
         {
             var ns = content.Name.Namespace;
-            var lines = content.Descendants(ns + "T")
-                .Select(t => WebUtility.HtmlDecode(Regex.Replace(t.Value, "<[^>]*>", "")));
+            var lines = content.Descendants(ns + "T").Select(TextOf);
             return string.Join("\n\n", lines.Select(WebUtility.HtmlEncode));
         }
 
@@ -69,6 +86,10 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             Span<byte> header = stackalloc byte[5];
             input.ReadExactly(header);
             if (!header.SequenceEqual("%PDF-"u8)) throw new InvalidDataException("Invalid PDF header.");
+            input.Position = Math.Max(0, input.Length - 1024);
+            using var reader = new StreamReader(input);
+            if (!reader.ReadToEnd().TrimEnd().EndsWith("%%EOF", StringComparison.Ordinal))
+                throw new InvalidDataException("Missing PDF end marker.");
         }
 
         private void AttachVisualCopy(Page page, ref string markdown)

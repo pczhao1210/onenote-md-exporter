@@ -109,6 +109,51 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test, Platform("Win")]
+        [TestCase(49, false)]
+        [TestCase(116, false)]
+        [TestCase(49, true)]
+        public void Thumbnail_RequiresUniqueOrderedMatchAndKeepsRawResourceConsistent(int height, bool ambiguous)
+        {
+            var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));
+            using var image = new Bitmap(960, 540);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.Clear(Color.White);
+                graphics.FillRectangle(Brushes.DarkBlue, 100, 50, 500, 200);
+                graphics.FillEllipse(Brushes.Red, 500, 200, 280, 240);
+            }
+            XElement Original()
+            {
+                using var bytes = new MemoryStream();
+                image.Save(bytes, ImageFormat.Png);
+                return new XElement("Image", new XElement("Data", Convert.ToBase64String(bytes.ToArray())));
+            }
+            var original = Original();
+            using (var small = new Bitmap(image, 116, height))
+                small.Save(Path.Combine(media.FullName, "image1.png"), ImageFormat.Png);
+            image.SetPixel(5, 5, Color.Black);
+            var service = new JoplinExportService();
+            var body = "![one](media/image1.png)\n<table><td><img src='media/image1.png'></td></table>";
+            Assert.That(service.ExtractImagesToResourceFolder(page, ref body), Is.True);
+            var oldId = page.ImageAttachements.Single().Id;
+            body += $"\n`![example](:/{oldId})`";
+            service.RecoverOriginalImages(page, ambiguous ? [original, original, Original()] : [original, original], ref body);
+            service.ExportPageAttachments(page, ref body);
+            if (ambiguous)
+            {
+                Assert.That(page.Issues, Has.Some.Contains("Image mismatch"));
+                Assert.That(body, Does.StartWith($"![one](:/{oldId})"));
+                return;
+            }
+            Assert.That(page.Issues, Is.Empty);
+            var id = page.ImageAttachements.Single().Id;
+            Assert.That(body, Does.Contain($"src=\":/{id}\"").And.StartWith($"![one](:/{id})").And.EndWith($"`![example](:/{oldId})`"));
+            Assert.That(Directory.GetFiles(Path.Combine(testRoot, "resources")), Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(Path.Combine(testRoot, "resources", id + ".png")), Is.EqualTo(Convert.FromBase64String(original.Value)));
+            Assert.That(File.ReadAllText(Path.Combine(testRoot, id + ".md")), Does.Contain("type_: 4"));
+        }
+
+        [Test, Platform("Win")]
         public void BlankImage_RequiresMatchingOriginalToAcceptIt()
         {
             var media = Directory.CreateDirectory(Path.Combine(testRoot, "pandoc", "media"));

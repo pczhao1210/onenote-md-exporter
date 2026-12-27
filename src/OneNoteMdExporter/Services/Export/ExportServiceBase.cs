@@ -23,21 +23,31 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
     /// </summary>
     public abstract partial class ExportServiceBase : IExportService
     {
-        private static readonly Regex HtmlImageTagRegex = new(
-            ConverterService.ImageTag,
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
         private static readonly Regex HtmlImageSourceRegex = new(
-            @"\bsrc\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
+            @"(?<=\s)src\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex HtmlImageAltRegex = new(
             @"\balt\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        private static readonly Regex MarkdownImageRegex = new(
-            @"!\[(?<alt>(?:\\.|[^\]])*)\]\(\s*(?:<(?<angle>[^>]+)>|(?<plain>(?:\\.|[^\s\)])+))(?:\s+(?:""[^""]*""|'[^']*'|\([^)]*\)))?\s*\)",
-            RegexOptions.Compiled);
+        private static readonly Regex ImageMarkup = new(ConverterService.ImageMarkup, RegexOptions.Compiled);
+
+        internal static string RewriteImageSources(string markdown, Func<string, string> replace)
+            => ConverterService.OutsideCode(markdown, text => ImageMarkup.Replace(text, match =>
+            {
+                var html = match.Value.StartsWith('<');
+                var tag = html ? HtmlImageSourceRegex.Match(match.Value) : match;
+                if (!tag.Success) return match.Value;
+                var group = html ? GetFirstSuccessfulGroup(tag, "double", "single", "unquoted")
+                                 : GetFirstSuccessfulGroup(tag, "angle", "plain");
+                var source = html ? WebUtility.HtmlDecode(group.Value) : group.Value;
+                var replacement = replace(source);
+                if (source == replacement) return match.Value;
+                var index = html ? group.Index : group.Index - match.Index;
+                return match.Value.Remove(index, group.Length).Insert(index,
+                    html ? WebUtility.HtmlEncode(replacement) : replacement);
+            }));
 
         protected abstract string ExportFormatCode { get; }
         protected virtual bool UseHtmlStyling => AppSettings.UseHtmlStyling;
@@ -130,7 +140,13 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                         .Where(value => !string.IsNullOrEmpty(value)).Distinct().Count() > uniqueImages;
                 if (!mediaFailed && page.Attachements.Any(a => a.SuspectImage != null))
                     mediaFailed = !ConfirmPlaceholders(page, images);
-                if (mediaFailed) RecoverOriginalImages(page, images, ref pageMd);
+                var checkThumbnails = page.ImageReferences == images.Count && page.ImageAttachements.Any(a => a.ThumbnailSize)
+                    && images.All(i => i.Element(ns + "Data") != null || i.Element(ns + "CallbackID") != null);
+                if (mediaFailed || checkThumbnails)
+                {
+                    RecoverOriginalImages(page, images, ref pageMd);
+                    mediaFailed |= page.RecoveredImages > 0 || page.ImageRecoveryFailures > 0;
+                }
 
                 if (string.IsNullOrWhiteSpace(pageMd) && xmlPageContent.Descendants(ns + "Outline").Any())
                 {
@@ -710,6 +726,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var exported = page.ImageAttachements.Where(a => a.Sha256 != null).ToLookup(a => a.Sha256);
             var remaining = exported.ToDictionary(g => g.Key, g => g.Sum(a => a.InlineReferences));
             var occurrences = new Dictionary<string, int>();
+            var order = new List<string>();
             var unmatched = new List<(string Hash, string Format, string Path)>();
             var gap = images.Count - page.ImageReferences;
             var matched = 0;
@@ -721,6 +738,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     {
                         var bytes = ReadBinary(page, image);
                         var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                        order.Add(hash);
                         if (exported.Contains(hash))
                         {
                             if (remaining[hash] > 0)
@@ -760,12 +778,24 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     page.Warn(suspect.SuspectImage);
 
                 // Use appearance only when it accounts for every reference and leaves exactly the missing originals.
-                var paired = PairReencodedImages(exported, remaining, unmatched, occurrences);
-                if (paired.Count > 0 && matched + paired.Count == page.ImageReferences && unmatched.Count - paired.Count == gap &&
-                    page.ImageRecoveryFailures == 0 && page.Issues.Count == 0)
+                var targets = remaining.Where(r => r.Value > 0).Select(r =>
+                    new ImageValidationHelper.FileImage(r.Key, GetAttachmentFilePath(exported[r.Key].First()), r.Value)).ToList();
+                var sources = unmatched.Select(o => new ImageValidationHelper.FileImage(o.Hash, o.Path, occurrences[o.Hash])).ToList();
+                var pairs = ImageValidationHelper.Match(targets, sources);
+                var paired = pairs.Values.Select(pair => pair.Original).ToHashSet();
+                var accounted = pairs.Keys.Sum(hash => remaining[hash]);
+                if (pairs.Count > 0 && matched + accounted == page.ImageReferences && unmatched.Count - pairs.Count == gap &&
+                    page.ImageRecoveryFailures == 0 && page.Issues.Count == 0 &&
+                    unmatched.All(o => o.Format is "png" or "jpg" or "jpeg" or "bmp" or "gif") &&
+                    (!pairs.Values.Any(p => p.Upgrade) || VerifyImageOrder(page, markdown, order, pairs, occurrences)))
                 {
-                    matched += paired.Count;
-                    page.Notice($"Matched {paired.Count} re-encoded image(s) by appearance.");
+                    matched += accounted;
+                    page.Notice($"Matched {accounted} re-encoded image(s) by appearance.");
+                    foreach (var (hash, pair) in pairs.Where(p => p.Value.Upgrade))
+                    {
+                        var source = unmatched.Single(o => o.Hash == pair.Original);
+                        UpgradeImage(page, exported[hash].ToList(), source.Path, source.Format, ref markdown);
+                    }
                 }
                 else paired.Clear();
 
@@ -815,24 +845,47 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 page.Warn($"Image mismatch or invalid media: OneNote={images.Count}, exported references={page.ImageReferences}.");
         }
 
-        // Pairs a re-encoded export with an original only when each is the other's sole close match.
-        private HashSet<string> PairReencodedImages(ILookup<string, Attachement> exported, Dictionary<string, int> remaining,
-            List<(string Hash, string Format, string Path)> unmatched, Dictionary<string, int> occurrences)
+        private bool VerifyImageOrder(Page page, string markdown, List<string> order,
+            Dictionary<string, ImageValidationHelper.Pair> pairs, Dictionary<string, int> unmatched)
         {
-            var pairs = new HashSet<string>();
-            var targets = remaining.Where(r => r.Value == 1).Select(r => exported[r.Key].First()).ToList();
-            var sources = unmatched.Where(o => occurrences[o.Hash] == 1).ToList();
-            if (!OperatingSystem.IsWindows() || targets.Count == 0 || sources.Count == 0 || targets.Count * sources.Count > 2500 ||
-                unmatched.Any(o => o.Format is "bin" or "emf" or "wmf" or "tiff"))
-                return pairs;
-            var edges = (from target in targets
-                         from source in sources
-                         where ImageValidationHelper.Difference(GetAttachmentFilePath(target), source.Path) <= 10
-                         select (Target: target.Sha256, Source: source.Hash)).ToList();
-            foreach (var (target, source) in edges)
-                if (edges.Count(e => e.Target == target) == 1 && edges.Count(e => e.Source == source) == 1)
-                    pairs.Add(source);
-            return pairs;
+            var byLink = page.ImageAttachements.DistinctBy(a => a.Id).ToDictionary(GetAttachmentMdReference, a => a.Sha256);
+            var seen = new List<string>();
+            RewriteImageSources(markdown, link =>
+            {
+                if (byLink.TryGetValue(link, out var hash)) seen.Add(pairs.GetValueOrDefault(hash)?.Original ?? hash);
+                return link;
+            });
+            var paired = pairs.Values.Select(p => p.Original).ToHashSet();
+            return seen.Count == page.ImageReferences && seen.SequenceEqual(order.Where(h => !unmatched.ContainsKey(h) || paired.Contains(h)));
+        }
+
+        private void UpgradeImage(Page page, List<Attachement> copies, string path, string format, ref string markdown)
+        {
+            var original = new Attachement(page)
+            {
+                Type = AttachementType.Image, OneNotePreferredFileName = Path.ChangeExtension(copies[0].FriendlyFileName, format),
+                ActualSourceFilePath = path, PanDocFilePath = copies[0].PanDocFilePath,
+                InlineReferences = copies.Sum(c => c.InlineReferences)
+            };
+            try
+            {
+                CopyVerified(original);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                page.ImageRecoveryFailures++;
+                page.Warn($"Could not upgrade thumbnail: {ex.Message}");
+                return;
+            }
+            var links = copies.Select(GetAttachmentMdReference).ToHashSet();
+            markdown = RewriteImageSources(markdown, link => links.Contains(link) ? GetAttachmentMdReference(original) : link);
+            page.Attachements.Add(original);
+            foreach (var copy in copies)
+            {
+                page.Attachements.Remove(copy);
+                if (!copy.Shared) TryDeleteExportArtifact(GetAttachmentFilePath(copy), page);
+            }
+            page.Notice($"Restored original resolution: {original.FriendlyFileName}");
         }
 
         /// <summary>
@@ -903,8 +956,9 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 }
 
                 string suspect = null;
+                var thumbnailSize = false;
                 if (AppSettings.ValidateExportedImages
-                    && !ImageValidationHelper.TryValidate(sourcePath, out var validationError, out var possiblePlaceholder))
+                    && !ImageValidationHelper.TryValidate(sourcePath, out var validationError, out var possiblePlaceholder, out thumbnailSize))
                 {
                     if (possiblePlaceholder && markMissing)
                         suspect = $"Image '{sourceReference}': {validationError}";
@@ -927,6 +981,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     OriginalUserFilePath = sourcePath,
                     InlineReferences = 1,
                     SuspectImage = suspect,
+                    ThumbnailSize = thumbnailSize,
                     PanDocFilePath = sourceReference
                 };
                 try
@@ -945,19 +1000,16 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 return imgAttach;
             }
 
-            mdFileContent = ConverterService.OutsideCode(mdFileContent, text => MarkdownImageRegex.Replace(text, match =>
+            mdFileContent = ConverterService.OutsideCode(mdFileContent, htmlContent => ImageMarkup.Replace(htmlContent, match =>
             {
-                var sourceGroup = GetFirstSuccessfulGroup(match, "angle", "plain");
-                var imageAttachment = exportImage(sourceGroup.Value);
-                if (imageAttachment == null)
-                    return markMissing && !IsExternalImageReference(sourceGroup.Value) ? "[Missing image]" : match.Value;
-
-                var attachmentReference = GetAttachmentMdReference(imageAttachment);
-                return $"![{match.Groups["alt"].Value}]({FormatMarkdownImageDestination(attachmentReference)})";
-            }));
-
-            mdFileContent = ConverterService.OutsideCode(mdFileContent, htmlContent => HtmlImageTagRegex.Replace(htmlContent, match =>
-            {
+                if (match.Value.StartsWith('!'))
+                {
+                    var source = GetFirstSuccessfulGroup(match, "angle", "plain").Value;
+                    var attachment = exportImage(source);
+                    if (attachment == null)
+                        return markMissing && !IsExternalImageReference(source) ? "[Missing image]" : match.Value;
+                    return $"![{match.Groups["alt"].Value}]({FormatMarkdownImageDestination(GetAttachmentMdReference(attachment))})";
+                }
                 var sourceMatch = HtmlImageSourceRegex.Match(match.Value);
                 if (!sourceMatch.Success)
                 {

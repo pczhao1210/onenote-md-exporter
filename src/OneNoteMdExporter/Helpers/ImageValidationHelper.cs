@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace alxnbl.OneNoteMdExporter.Helpers
@@ -19,7 +20,11 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             => TryValidate(filePath, out error, out _);
 
         public static bool TryValidate(string filePath, out string error, out bool possiblePlaceholder)
+            => TryValidate(filePath, out error, out possiblePlaceholder, out _);
+
+        internal static bool TryValidate(string filePath, out string error, out bool possiblePlaceholder, out bool thumbnailSize)
         {
+            thumbnailSize = false;
             error = null;
             possiblePlaceholder = false;
             if (!SupportedExtensions.Contains(Path.GetExtension(filePath)))
@@ -28,6 +33,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             try
             {
                 using var image = Image.FromFile(filePath, false);
+                thumbnailSize = IsThumbnailSize(image.Width, image.Height);
                 if (image.Width <= 1 || image.Height <= 1)
                 {
                     possiblePlaceholder = true;
@@ -79,11 +85,106 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             }
         }
 
+        private static bool IsThumbnailSize(int width, int height)
+            => width is >= 48 and <= 256 && height is >= 32 and <= 256;
+
+        internal record FileImage(string Hash, string Path, int Count);
+        internal record Pair(string Original, bool Upgrade);
+        private record Sample(FileImage File, int Width, int Height, bool Gif, byte[] Rgb, byte[] Coarse);
+
+        private static Sample SampleImage(FileImage file)
+        {
+            using var image = Image.FromFile(file.Path, false);
+            if (image.Width < 16 || image.Height < 16 || (long)image.Width * image.Height > 25_000_000)
+                return null;
+            return new(file, image.Width, image.Height, image.RawFormat.Guid == ImageFormat.Gif.Guid,
+                Pixels(image, 96, 48, true), Pixels(image, 12, 6, true));
+        }
+
+        private static double MeanError(byte[] a, byte[] b)
+        {
+            long sum = 0;
+            for (int i = 0; i < a.Length; i++) sum += Math.Abs(a[i] - b[i]);
+            return (double)sum / a.Length;
+        }
+
+        private static bool HasContrast(byte[] rgb)
+        {
+            for (int channel = 0; channel < 3; channel++)
+            {
+                double sum = 0, squares = 0, count = rgb.Length / 3;
+                for (int i = channel; i < rgb.Length; i += 3)
+                {
+                    sum += rgb[i];
+                    squares += rgb[i] * rgb[i];
+                }
+                if (squares / count - Math.Pow(sum / count, 2) >= 15 * 15) return true;
+            }
+            return false;
+        }
+
+        // A GIF can be published by OneNote as a still. Never replace the animation with that still.
+        private static bool SameFirstFrame(Sample target, Sample source)
+        {
+            if (!target.Gif || source.Gif || target.Width != source.Width || target.Height != source.Height)
+                return false;
+            using var a = Image.FromFile(target.File.Path, false);
+            using var b = Image.FromFile(source.File.Path, false);
+            return Pixels(a, a.Width, a.Height, true).AsSpan().SequenceEqual(Pixels(b, b.Width, b.Height, true));
+        }
+
+        internal static Dictionary<string, Pair> Match(IList<FileImage> targets, IList<FileImage> originals)
+        {
+            var result = new Dictionary<string, Pair>();
+            if (!OperatingSystem.IsWindows() || targets.Count == 0 || originals.Count == 0 ||
+                (long)targets.Count * originals.Count > 2500) return result;
+            try
+            {
+                var sources = originals.Select(SampleImage).Where(s => s != null).ToArray();
+                var edges = new List<(Sample Target, Sample Source, double Score, bool Close, bool Upgrade)>();
+                foreach (var t in targets.Select(SampleImage).Where(t => t != null))
+                foreach (var s in sources)
+                {
+                    if (t.Gif || s.Gif)
+                    {
+                        if (SameFirstFrame(t, s)) edges.Add((t, s, 0, true, false));
+                        continue;
+                    }
+                    var smaller = t.Width < s.Width && t.Height < s.Height &&
+                        (long)t.Width * t.Height * 2 <= (long)s.Width * s.Height;
+                    var score = MeanError(t.Rgb, s.Rgb);
+                    if (smaller && IsThumbnailSize(t.Width, t.Height) && s.Width > 2 * t.Width)
+                    {
+                        // Word can stretch a thumbnail into a square. Require detail, coarse agreement
+                        // and separation from competitors, not just a low average colour difference.
+                        var close = score <= 23 && MeanError(t.Coarse, s.Coarse) <= 11 &&
+                            HasContrast(t.Rgb) && HasContrast(s.Rgb);
+                        edges.Add((t, s, score, close, true));
+                    }
+                    else if (score <= 15 && Difference(t.File.Path, s.File.Path, smaller && score <= 4) <= 10)
+                        edges.Add((t, s, 0, true, smaller));
+                }
+                foreach (var edge in edges.Where(e => e.Close && e.Target.File.Count == e.Source.File.Count))
+                {
+                    if (edges.Any(other => other != edge && (edge.Target == other.Target || edge.Source == other.Source)
+                        && (other.Score < edge.Score + 5 || edge.Score > 0.75 * other.Score))) continue;
+                    result.Add(edge.Target.File.Hash, new(edge.Source.File.Hash, edge.Upgrade));
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or ExternalException or IOException
+                or OutOfMemoryException or UnauthorizedAccessException)
+            {
+                Serilog.Log.Debug(ex, "Cannot verify image pairs.");
+                result.Clear();
+            }
+            return result;
+        }
+
         /// <summary>
         /// Returns the largest mean grey difference of 16-pixel blocks after scaling the larger image
         /// to the smaller one, or null when the images cannot be compared reliably.
         /// </summary>
-        public static double? Difference(string first, string second)
+        public static double? Difference(string first, string second, bool verifiedResize = false)
         {
             try
             {
@@ -92,11 +193,11 @@ namespace alxnbl.OneNoteMdExporter.Helpers
                 var (large, small) = (long)a.Width * a.Height >= (long)b.Width * b.Height ? (a, b) : (b, a);
                 long cross1 = (long)a.Width * b.Height, cross2 = (long)b.Width * a.Height;
                 if (small.Width < 16 || small.Height < 16 || (long)large.Width * large.Height > 25_000_000 ||
-                    small.Width * 2 < large.Width || small.Height * 2 < large.Height ||
-                    Math.Abs(cross1 - cross2) > 0.02 * Math.Max(cross1, cross2))
+                    !verifiedResize && (small.Width * 2 < large.Width || small.Height * 2 < large.Height ||
+                    Math.Abs(cross1 - cross2) > 0.02 * Math.Max(cross1, cross2)))
                     return null;
-                var x = Grey(large, small.Width, small.Height);
-                var y = Grey(small, small.Width, small.Height);
+                var x = Pixels(large, small.Width, small.Height, false);
+                var y = Pixels(small, small.Width, small.Height, false);
                 var worst = 0.0;
                 for (var top = 0; top < small.Height; top += 16)
                 {
@@ -127,7 +228,7 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             }
         }
 
-        private static byte[] Grey(Image image, int width, int height)
+        private static byte[] Pixels(Image image, int width, int height, bool colour)
         {
             using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
             using (var graphics = Graphics.FromImage(bitmap))
@@ -145,14 +246,18 @@ namespace alxnbl.OneNoteMdExporter.Helpers
             try
             {
                 var row = new byte[width * 4];
-                var grey = new byte[width * height];
+                var pixels = new byte[width * height * (colour ? 3 : 1)];
                 for (var y = 0; y < height; y++)
                 {
                     Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, row.Length);
                     for (var x = 0; x < width; x++)
-                        grey[y * width + x] = (byte)((row[x * 4 + 2] * 299 + row[x * 4 + 1] * 587 + row[x * 4] * 114) / 1000);
+                    {
+                        var i = y * width + x;
+                        if (colour) row.AsSpan(x * 4, 3).CopyTo(pixels.AsSpan(i * 3));
+                        else pixels[i] = (byte)((row[x * 4 + 2] * 299 + row[x * 4 + 1] * 587 + row[x * 4] * 114) / 1000);
+                    }
                 }
-                return grey;
+                return pixels;
             }
             finally
             {

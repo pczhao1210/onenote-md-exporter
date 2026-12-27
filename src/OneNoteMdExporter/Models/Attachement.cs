@@ -41,6 +41,7 @@ namespace alxnbl.OneNoteMdExporter.Models
         internal string ContentKey { get; set; }
         internal string Sha256 { get; set; }
         internal string SuspectImage { get; set; }
+        internal bool ThumbnailSize { get; set; }
         internal int InlineReferences { get; set; }
         internal bool Shared { get; set; }
         internal bool Reused { get; set; }

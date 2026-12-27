@@ -180,6 +180,80 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                 .And.Contain(link));
             Assert.That(result.FilesCopied, Is.EqualTo(1));
             Assert.That(result.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(office.ReadIds, Is.EqualTo(new[] { "p1" }));
+        }
+
+        private string SetUpWorkbook()
+        {
+            var cache = Path.Combine(root, "cache.bin");
+            using (var zip = ZipFile.Open(cache, ZipArchiveMode.Create))
+            {
+                using var writer = new StreamWriter(zip.CreateEntry("xl/workbook.xml").Open());
+                writer.Write("<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>");
+            }
+            office.AddLinkedContent = true;
+            office.Placeholder = "Budget_1.xlsx";
+            office.InitialContent = "<Page ID='p1' lastModifiedTime='2025-02-04T15:05:06Z'/>";
+            office.ExtraXml = new XElement("InsertedFile", new XAttribute("preferredName", office.Placeholder),
+                new XAttribute("pathCache", cache), new XElement("Previews", new XElement("Preview"))).ToString();
+            return cache;
+        }
+
+        [TestCase(ExportFormat.Markdown)]
+        [TestCase(ExportFormat.GenericMarkdown)]
+        [TestCase(ExportFormat.JoplinMdFolder)]
+        public void Workbook_RefreshesMissingFileAndPreviewsAfterWordPublish(ExportFormat format)
+        {
+            var cache = SetUpWorkbook();
+            AppSettings.CheckpointDirectory = Path.Combine(root, "checkpoints");
+            AppSettings.PreserveSourceXml = true;
+            var book = new Notebook { Title = "Workbook", OneNoteId = "book" };
+            var result = ExportServiceFactory.GetExportService(format).ExportNotebook(book);
+
+            Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
+            Assert.That(office.ReadIds, Is.EqualTo(new[] { "p1", "p1" }));
+            Assert.That(office.PublishedIds, Is.EqualTo(new[] { "p1" }));
+            Assert.That(result.FilesExpected, Is.EqualTo(1));
+            Assert.That(result.FilesCopied, Is.EqualTo(1));
+            Assert.That(result.ImagesExpected, Is.EqualTo(10));
+            Assert.That(result.ImagesReferenced, Is.EqualTo(10));
+            var note = result.Pages.Single();
+            var file = note.Resources.Single(r => r.Type == "File");
+            Assert.That(File.ReadAllBytes(Path.Combine(book.ExportFolder, file.Path)), Is.EqualTo(File.ReadAllBytes(cache)));
+            var body = File.ReadAllText(Path.Combine(book.ExportFolder, note.Path));
+            Assert.That(body, Does.Contain("[Budget_1.xlsx](").And.Contain(file.Id));
+            Assert.That(body.IndexOf(file.Id, StringComparison.Ordinal), Is.LessThan(body.IndexOf("Return", StringComparison.Ordinal)));
+            Assert.That(File.ReadAllText(Path.Combine(book.SessionFolder, "sources", note.Id + ".xml")), Does.Contain("InsertedFile"));
+            Assert.That(Directory.Exists(AppSettings.CheckpointDirectory), Is.False);
+        }
+
+        [Test]
+        public void Workbook_EmptyCacheKeepsTheWarningAndPreviewImages()
+        {
+            File.WriteAllBytes(SetUpWorkbook(), []);
+            var book = new Notebook { Title = "Workbook", OneNoteId = "book" };
+            var result = new MdExportService().ExportNotebook(book);
+            Assert.That(result.Complete, Is.False);
+            Assert.That(result.FilesExpected, Is.EqualTo(1));
+            Assert.That(result.FilesCopied, Is.Zero);
+            Assert.That(result.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(result.Pages.Single().Issues, Has.Some.Contains("Empty resource"));
+        }
+
+        [TestCase("p2", "2025-02-04T15:05:06Z")]
+        [TestCase("p1", "2025-02-04T15:06:07Z")]
+        public void Workbook_DoesNotMixPagesOrRevisions(string id, string modified)
+        {
+            office.AddLinkedContent = true;
+            office.Placeholder = "Budget.xlsx";
+            office.InitialContent = $"<Page ID='{id}' lastModifiedTime='{modified}'/>";
+            office.ExtraXml = "<InsertedFile preferredName='Budget.xlsx'><Data>AQID</Data></InsertedFile>";
+            var result = new MdExportService().ExportNotebook(new Notebook { Title = "Workbook", OneNoteId = "book" });
+            Assert.That(result.Complete, Is.False);
+            Assert.That(result.PagesWritten, Is.EqualTo(1));
+            Assert.That(result.ImagesReferenced, Is.EqualTo(10));
+            Assert.That(result.FilesCopied, Is.Zero);
+            Assert.That(result.Pages.Single().Issues, Has.Some.Contains("Unresolved attachment placeholder"));
         }
 
         [Test]
@@ -203,9 +277,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         {
             var cli = Environment.GetEnvironmentVariable("JOPLIN_CLI");
             if (string.IsNullOrEmpty(cli)) Assert.Ignore("Set JOPLIN_CLI to the Joplin terminal executable to test RAW import.");
-            office.AddLinkedContent = true;
-            office.ExtraXml = "<TagDef index='1' name='Review'/><OE><Tag index='1'/></OE>" +
-                "<InsertedFile preferredName='file[1].txt'><Data>AQID</Data></InsertedFile>";
+            var workbook = SetUpWorkbook();
+            office.ExtraXml += "<TagDef index='1' name='Review'/><OE><Tag index='1'/></OE>";
             var book = new Notebook { Title = "RoundTrip", OneNoteId = "book" };
             var result = new JoplinExportService().ExportNotebook(book);
             Assert.That(result.Complete, Is.True, string.Join("\n", result.Issues));
@@ -243,6 +316,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             foreach (var image in images)
                 Assert.That(note, Does.Contain(":/" + Path.GetFileNameWithoutExtension(image)));
             static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+            Assert.That(Hash(images.Single(path => path.EndsWith(".xlsx"))), Is.EqualTo(Hash(workbook)));
             Assert.That(images.Select(Hash), Is.EquivalentTo(Directory.GetFiles(Path.Combine(book.ExportFolder, "resources")).Select(Hash)));
         }
 
@@ -937,6 +1011,7 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             public int Publications { get; private set; }
             public int ContentRevision { get; set; }
             public string ExtraXml { get; set; } = "";
+            public string InitialContent { get; set; }
             public bool FailWord { get; set; }
             public bool AddLinkedContent { get; set; }
             public bool AcceptWithoutSeparator { get; set; }
@@ -990,7 +1065,13 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         break;
                     case "GetPageContent":
                         ReadIds.Add((string)args[0]);
+                        if (ReadIds.Count == 1 && InitialContent != null)
+                        {
+                            args[1] = InitialContent;
+                            break;
+                        }
                         args[1] = new XElement("Page", new XAttribute("ID", args[0]), new XAttribute("revision", ContentRevision),
+                            new XAttribute("lastModifiedTime", "2025-02-04T15:05:06Z"),
                             XElement.Parse("<Extra>" + ExtraXml + "</Extra>"),
                             OriginalData?.Select(data => new XElement("Image", new XElement("Data", data))) ??
                             Enumerable.Range(0, 10).Select(_ => new XElement("Image"))).ToString();

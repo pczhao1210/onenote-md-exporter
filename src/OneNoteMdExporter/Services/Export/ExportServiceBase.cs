@@ -116,13 +116,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
                 var xmlPageContent = XDocument.Parse(xmlPageContentStr).Root;
                 var ns = xmlPageContent.Name.Namespace;
-                page.Author = xmlPageContent.Element(ns + "Title")?.Element(ns + "OE")?.Attribute("author")?.Value ?? "unknown";
-                page.Tags = ReadTags(xmlPageContent);
                 PreserveSources(page, xmlPageContentStr);
-                var ink = xmlPageContent.Descendants().Any(e => e.Name.LocalName.StartsWith("Ink", StringComparison.Ordinal));
-                ProcessPageAttachments(ns, page, xmlPageContent);
-                var images = xmlPageContent.Descendants(ns + "Image").ToList();
-                page.ExpectedImages = images.Count;
 
                 PrepareFolders(page);
                 var checkpoint = string.IsNullOrWhiteSpace(AppSettings.CheckpointDirectory) || AppSettings.Debug || AppSettings.KeepOneNoteTempFiles
@@ -146,6 +140,19 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 }
 
                 if (!conversionFailed) ConverterService.PageMdPostConversion(ref pageMd, page.Title, UseHtmlStyling);
+                // Word can expose a workbook and its previews before the first XML read lists any files.
+                if (!conversionFailed && Placeholder.IsMatch(pageMd) && !AttachmentElements(xmlPageContent).Any() &&
+                    HasUnresolvedAttachment(pageMd, []))
+                {
+                    checkpoint = null;
+                    xmlPageContent = RefreshAttachmentContent(page, xmlPageContent);
+                }
+                page.Author = xmlPageContent.Element(ns + "Title")?.Element(ns + "OE")?.Attribute("author")?.Value ?? "unknown";
+                page.Tags = ReadTags(xmlPageContent);
+                var ink = xmlPageContent.Descendants().Any(e => e.Name.LocalName.StartsWith("Ink", StringComparison.Ordinal));
+                ProcessPageAttachments(ns, page, xmlPageContent);
+                var images = xmlPageContent.Descendants(ns + "Image").ToList();
+                page.ExpectedImages = images.Count;
                 var mediaFailed = !conversionFailed && !ExtractImagesToResourceFolder(page, ref pageMd, markMissing: true);
                 mediaFailed |= page.ImageReferences < images.Count;
                 var uniqueImages = page.Attachements.Count(a => a.Type == AttachementType.Image);
@@ -650,6 +657,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             var destination = GetAttachmentFilePath(attachment);
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             using var input = File.OpenRead(attachment.ActualSourceFilePath);
+            if (input.Length == 0) throw new IOException("Empty resource.");
             var hash = SHA256.HashData(input);
             attachment.Sha256 = Convert.ToHexString(hash);
             if (AppSettings.DeduplicateResources)
@@ -1205,10 +1213,43 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             page.Warn($"Image '{sourceReference}': {reason}");
         }
 
+        private static IEnumerable<XElement> AttachmentElements(XElement content)
+        {
+            var ns = content.Name.Namespace;
+            return content.Descendants().Where(e => e.Name == ns + "InsertedFile" || e.Name == ns + "MediaFile");
+        }
+
+        private static XElement RefreshAttachmentContent(Page page, XElement original)
+        {
+            try
+            {
+                OneNoteApp.Instance.GetPageContent(page.OneNoteId, out var xml, PageInfo.piBinaryDataFileType);
+                var current = XElement.Parse(xml);
+                var modified = (string)original.Attribute("lastModifiedTime");
+                if (current.Name != original.Name || (string)original.Attribute("ID") != page.OneNoteId ||
+                    (string)current.Attribute("ID") != page.OneNoteId || string.IsNullOrWhiteSpace(modified) ||
+                    (string)current.Attribute("lastModifiedTime") != modified)
+                    throw new InvalidDataException("Cannot verify the same OneNote page revision.");
+
+                if (!AttachmentElements(current).Any()) return original;
+                var image = original.Name.Namespace + "Image";
+                if (current.Descendants(image).Count() < original.Descendants(image).Count())
+                    throw new InvalidDataException("OneNote returned fewer images on the second read.");
+                PreserveSources(page, xml, xmlOnly: true);
+                page.Notice("OneNote returned attachment metadata on the second read after Word conversion.");
+                return current;
+            }
+            catch (Exception ex) when (ex is COMException or System.Xml.XmlException or InvalidDataException)
+            {
+                page.Warn($"Could not refresh OneNote attachments: {ex.Message}");
+                return original;
+            }
+        }
+
         internal static void ProcessPageAttachments(XNamespace ns, Page page, XElement xmlPageContent)
         {
             page.ExpectedFiles = 0;
-            foreach (var xmlAttachment in xmlPageContent.Descendants().Where(e => e.Name == ns + "InsertedFile" || e.Name == ns + "MediaFile"))
+            foreach (var xmlAttachment in AttachmentElements(xmlPageContent))
             {
                 page.ExpectedFiles++;
                 var fileAttachment = new Attachement(page)

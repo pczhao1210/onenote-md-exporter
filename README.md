@@ -174,6 +174,7 @@ directory and file type. Attached files must also have identical names. See `Res
 - Unmatched originals are appended rather than placed by guesswork. Compare `OneNote original` entries with the PDF. Final Markdown checks look for temporary Pandoc paths such as `./media/image3.jpg` outside code and escaped examples, even if the appendix accounts for every image.
 - Images inside HTML tables keep their `src` links. The Obsidian profile adds clickable Markdown links in case the reader cannot resolve those images. Backticks in image descriptions do not split the tag.
 - A missing attachment does not discard the note. Files without a matching inline placeholder are appended and reported. Text like `<<more>>` is not treated as an attachment unless it matches a known name or looks like a filename.
+- If Word shows a filename such as `<<Budget.xlsx>>` but OneNote initially lists no files, the exporter reads that page once more. It checks the page ID and modification time before using the refreshed attachments and previews. Preview images are not a substitute for an editable workbook. If the warning remains, sync the page, check that the workbook opens in OneNote and retry the flagged page online.
 
 ### Content preservation
 

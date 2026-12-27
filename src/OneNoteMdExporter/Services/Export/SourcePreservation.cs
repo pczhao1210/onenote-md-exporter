@@ -52,7 +52,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         private static string SourcePath(Page page, string extension)
             => Path.Combine(page.GetNotebook().SessionFolder, "sources", page.Id + extension);
 
-        private static void PreserveSources(Page page, string xml)
+        private static void PreserveSources(Page page, string xml, bool xmlOnly = false)
         {
             void Save(string extension, PublishFormat? format)
             {
@@ -76,6 +76,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
 
             if (AppSettings.PreserveSourceXml) Save(".xml", null);
+            if (xmlOnly) return;
             if (AppSettings.PreserveSourceDocx) Save(".docx", PublishFormat.pfWord);
             if (AppSettings.PreserveSourcePdf) Save(".pdf", PublishFormat.pfPDF);
         }

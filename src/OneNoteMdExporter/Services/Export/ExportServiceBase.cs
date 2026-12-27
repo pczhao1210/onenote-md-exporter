@@ -32,9 +32,17 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
         private static readonly Regex ImageMarkup = new(ConverterService.ImageMarkup, RegexOptions.Compiled);
 
+        private static bool EscapedImage(string text, int index)
+        {
+            var start = index;
+            while (start > 0 && text[start - 1] == '\\') start--;
+            return (index - start) % 2 != 0;
+        }
+
         internal static string RewriteImageSources(string markdown, Func<string, string> replace, bool repairPandocTags = false)
             => ConverterService.OutsideCode(markdown, text => ImageMarkup.Replace(text, match =>
             {
+                if (EscapedImage(text, match.Index)) return match.Value;
                 var html = match.Value.StartsWith('<');
                 var tag = html ? FindImageAttribute(match.Value, "src") : match;
                 if (!tag.Success) throw new InvalidDataException("The image tag has no readable src attribute.");
@@ -1049,6 +1057,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
 
             mdFileContent = ConverterService.OutsideCode(mdFileContent, htmlContent => ImageMarkup.Replace(htmlContent, match =>
             {
+                if (EscapedImage(htmlContent, match.Index)) return match.Value;
                 if (match.Value.StartsWith('!'))
                 {
                     var source = GetFirstSuccessfulGroup(match, "angle", "plain").Value;
@@ -1107,7 +1116,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             throw new InvalidDataException("No matching image source group was found.");
         }
 
-        private static bool IsExternalImageReference(string sourceReference)
+        internal static bool IsExternalImageReference(string sourceReference)
         {
             var source = WebUtility.HtmlDecode(sourceReference).Trim();
             return source.StartsWith("data:", StringComparison.OrdinalIgnoreCase)

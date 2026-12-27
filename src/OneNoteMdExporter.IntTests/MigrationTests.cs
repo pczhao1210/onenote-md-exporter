@@ -839,6 +839,37 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             Assert.That(pages.Last().OverridePageFilePath, Does.EndWith("-9999.md"));
         }
 
+        [Test]
+        public void Export_ReportsTemporaryImagePathsInFinalMarkdownEvenWhenCountsMatch()
+        {
+            var book = new Notebook { Title = "Audit", OneNoteId = "book" };
+            var result = new ResidualImages().ExportNotebook(book);
+            var page = result.Pages.Single();
+            Assert.That(page.Metrics.ImagesExpected, Is.EqualTo(page.Metrics.ImagesReferenced));
+            Assert.That(result.Complete, Is.False);
+            Assert.That(page.Issues, Is.EquivalentTo(new[]
+            {
+                "Unresolved Pandoc image: ./media/image55.jpg",
+                "Unresolved Pandoc image: media/image3.png"
+            }));
+        }
+
+        private sealed class ResidualImages : MdExportService
+        {
+            protected override string FinalizePageMdPostProcessing(Page page, string md) =>
+                base.FinalizePageMdPostProcessing(page, md) + """
+
+                <img src="./media/image55.jpg" alt="a `term` > 0">
+                ![missing](media/image3.png)
+                `![example](media/image4.png)`
+                \<img src="./media/image5.png" /\>
+                \![escaped](./media/image6.png)
+                ```
+                <img src="./media/image7.png">
+                ```
+                """;
+        }
+
         private sealed class TestMarkdown(bool portable) : MdExportService(portable)
         {
             public string Link(Page source, Page target) => GetPageWikilink(source, target, "See");

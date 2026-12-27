@@ -42,6 +42,8 @@ even when OneNote supplies a still first frame. An exact count and content match
 as-is only when it matches the source bytes. For animated GIFs the validator checks later frames
 and white artwork on transparency, not just the opening frame against white. Unreadable media is still reported.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
+The final Markdown check also looks for unresolved Pandoc image paths in live HTML and Markdown,
+even when the expected count was recovered in an appendix. Escaped examples and code are excluded.
 On OneNote error `0x80042001`, the exporter retries temporary copies with fewer XML transformations
 and records the omitted steps. It requests a PDF of the original and skips checkpointing degraded
 conversions. If every changed copy is rejected it publishes the original page and keeps the warning.

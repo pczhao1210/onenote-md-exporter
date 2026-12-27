@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 
 namespace alxnbl.OneNoteMdExporter.Services.Export
@@ -127,9 +128,13 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     result.PagesWritten++;
                     sha256 = FileHash(path);
                     var body = File.ReadAllText(path);
+                    var images = this is MdExportService ? InspectImages(body, page.Warn) : null;
                     foreach (var attachment in page.Attachements)
                     {
-                        if (!File.Exists(GetAttachmentFilePath(attachment)) || !body.Contains(GetAttachmentMdReference(attachment)))
+                        var link = GetAttachmentMdReference(attachment);
+                        var referenced = images != null && attachment.PanDocFilePath != null && attachment.Type == AttachementType.Image
+                            ? images.Contains(link) : body.Contains(link);
+                        if (!File.Exists(GetAttachmentFilePath(attachment)) || !referenced)
                             page.Warn($"Missing or unreferenced resource: {attachment.FriendlyFileName}");
                     }
                     foreach (var target in page.LinkedPages)
@@ -157,6 +162,28 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             }
             result.RefreshResourceTotals();
             FinalizeNotebook(notebook, result);
+        }
+
+        internal static HashSet<string> InspectImages(string markdown, Action<string> warn)
+        {
+            var images = new HashSet<string>();
+            try
+            {
+                RewriteImageSources(markdown, link =>
+                {
+                    if (IsExternalImageReference(link)) return link;
+                    var decoded = Uri.UnescapeDataString(link).Replace('\\', '/');
+                    if (Regex.IsMatch(decoded, @"\A(?:\./)*media/image\d+\.[^/]+\z", RegexOptions.IgnoreCase))
+                        warn($"Unresolved Pandoc image: {link}");
+                    else images.Add(link);
+                    return link;
+                });
+            }
+            catch (InvalidDataException ex)
+            {
+                warn(ex.Message);
+            }
+            return images;
         }
 
         internal static string FileHash(string path)

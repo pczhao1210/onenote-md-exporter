@@ -163,7 +163,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 WritePageMdFile(page, FinalizePageMdPostProcessing(page, pageMd));
                 if (page.Issues.Count == 0)
                 {
-                    if (!page.Resumed) checkpoint?.Save(page);
+                    if (!page.Resumed && !page.XmlFallback) checkpoint?.Save(page);
                     foreach (var attachment in page.Attachements.Where(a => a.ContentKey != null && !a.Shared))
                         page.GetNotebook().ResourceIds.TryAdd(attachment.ContentKey, attachment.Id);
                 }
@@ -233,7 +233,7 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
             {
                 try
                 {
-                    page.OverrideOneNoteId = PageXmlPreProcessing(content);
+                    page.OverrideOneNoteId = PageXmlPreProcessing(page, content);
                 }
                 catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
                 {
@@ -311,48 +311,50 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         //  the modified page is stored in a temporary notebook that will be used to export page in replacement to the original page
         // /!\ Copy a page in the temporary notebook is resource intensive and should be avoided when possible /!\
         /// </summary>
-        /// <param name="xmlPageContent">Page to pre-process</param>
-        /// <returns>Temporary OneNote ID of changed pre-processed page or NULL if pre-processing do not changed page XML</returns>
-        private string PageXmlPreProcessing(XElement xmlPageContent)
+        private string PageXmlPreProcessing(Page page, XElement content)
         {
-            // Trigger on any XML tree changes so we know that this page should be cloned to temporary notebook
-            var isXmlChanged = false;
-            void ChangesHandler(object _, XObjectChangeEventArgs __)
+            var ns = content.Name.Namespace;
+            var steps = new (string Name, Action<XElement> Apply)[]
             {
-                isXmlChanged = true;
-                xmlPageContent.Changed -= ChangesHandler;
-            }
-            xmlPageContent.Changed += ChangesHandler;
-
-            var ns = xmlPageContent.Name.Namespace;
-
-            /// Unfold page content by removing all OneNote XML attribute "collapsed" everywhere
-            foreach (var xmlOutline in xmlPageContent.Descendants(ns + "OE"))
+                ("unfold", xml => xml.Descendants(ns + "OE").Attributes("collapsed").Remove()),
+                ("tags", xml => ConvertOnenoteTags(xml, ns)),
+                ("indentation", xml =>
+                {
+                    if (AppSettings.IndentingStyle != IndentingStyleEnum.LeaveAsIs)
+                        ConvertIndentation(xml, ns, AppSettings.IndentingStyle);
+                }),
+                ("separators", xml => AddHorizontalBarBeforeTextblocks(xml, ns)),
+                ("styling", xml => { if (UseHtmlStyling) EscapeStylingSpan(xml, ns); })
+            };
+            // ClonePage changes IDs. Always rebuild from the unmodified source, dropping only
+            // the last effective transformation after OneNote explicitly rejects the XML.
+            var limit = steps.Length;
+            while (true)
             {
-                xmlOutline.Attribute("collapsed")?.Remove();
+                var xml = new XElement(content);
+                int first = limit, last = -1, current = 0;
+                void Changed(object sender, XObjectChangeEventArgs args)
+                {
+                    first = Math.Min(first, current);
+                    last = current;
+                }
+                xml.Changed += Changed;
+                for (; current < limit; current++) steps[current].Apply(xml);
+                xml.Changed -= Changed;
+                if (last < 0) return null;
+                try
+                {
+                    return TemporaryNotebook.ClonePage(xml);
+                }
+                catch (COMException ex) when (ex.HResult == unchecked((int)0x80042001))
+                {
+                    page.XmlFallback = true;
+                    page.Notice($"OneNote rejected XML (0x80042001) through {steps[last].Name}.");
+                    if (last == first) throw;
+                    limit = last;
+                    page.Notice($"Retrying XML without {steps[last].Name}.");
+                }
             }
-
-           /// Keep "OneNote tag information" by adding custom tags in text content
-            ConvertOnenoteTags(xmlPageContent, ns);
-
-            /// Make indenting explicit in content by adding empty lines before text blocks
-            /// NB: this has to be AFTER the ConvertOnenoteTags method, otherwise the tabs come in between the tags and the text
-            if (AppSettings.IndentingStyle != IndentingStyleEnum.LeaveAsIs)
-                ConvertIndentation(xmlPageContent, ns, AppSettings.IndentingStyle);
-
-            /// Add horizontal bar before text blocks
-            AddHorizontalBarBeforeTextblocks(xmlPageContent, ns);
-
-            if (UseHtmlStyling)
-            {
-                // Escape HTML span elements for style attributes not handled by pandoc / not supported by markdown
-                EscapeStylingSpan(xmlPageContent, ns);
-            }
-
-            if (isXmlChanged)
-                return TemporaryNotebook.ClonePage(xmlPageContent);
-            else
-                return null;
         }
 
         /// <summary>
@@ -425,7 +427,8 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                 var emptyLineXml = new XElement(ns + "OE", new XAttribute("alignment", "left"),
                     new XElement(ns + "T", 
                     new XCData($"{HorizontalBar}")));
-                textElement.Parent?.Parent?.AddFirst(emptyLineXml);
+                if (textElement.Parent?.Name == ns + "OE" && textElement.Parent.Parent?.Name == ns + "OEChildren")
+                    textElement.Parent.Parent.AddFirst(emptyLineXml);
             }
         }
 
@@ -441,19 +444,18 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
                     continue;
 
                 // If already a list, we can skip it
-                var prevEl = textElement.PreviousNode as XElement;
-                if (prevEl?.Name.LocalName == "List")
+                if (textElement.Parent?.Name != ns + "OE" || textElement.Parent.Element(ns + "List") != null)
                     continue;
 
                 // If inside a table, we skip it
                 if (textElement.Ancestors(ns + "Table").Count() > 0)
                     continue;
 
-                // TODO: check of in tabel!
                 switch (indentStyle)
                 {
                     case IndentingStyleEnum.ConvertToEmSpaces:
-                        textElement.Value = Repeat("&emsp;", indentLevel * EmSpacesPerIndent) + textElement.Value;
+                        if (textElement.FirstNode is XText text)
+                            text.Value = Repeat("&emsp;", indentLevel * EmSpacesPerIndent) + text.Value;
                         break;
                     case IndentingStyleEnum.ConvertToBullets:
                         var bulletList = CreateListElement(ns, indentLevel, defaultFontSize);
@@ -659,27 +661,42 @@ namespace alxnbl.OneNoteMdExporter.Services.Export
         protected abstract void FinalizeExportPageAttachments(Page page, Attachement attachment);
 
 
-        /// <summary>
-        /// Replace the tag <<FileName>> generated by OneNote by a markdown link referencing the attachment
-        /// </summary>
-        /// <param name="pageMdFileContent"></param>
-        /// <param name="attach"></param>
+        private static readonly Regex Placeholder = new(@"(?:\\<\\<|&lt;&lt;|<<)(?<fileName>[^\r\n]*?)(?:\\>\\>|&gt;&gt;|>>)");
+        private static string NormalizeName(string name) => Regex.Replace(name, @"\s+", " ").Trim();
+        private static string PlaceholderName(Match match)
+            => NormalizeName(WebUtility.HtmlDecode(Regex.Replace(match.Groups["fileName"].Value, @"\\([!-/:-@\[-`{-~])", "$1")));
+
+        internal static bool HasUnresolvedAttachment(string markdown, IEnumerable<string> files)
+        {
+            var names = files.Select(NormalizeName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var found = false;
+            ConverterService.OutsideCode(markdown, text =>
+            {
+                foreach (Match match in Placeholder.Matches(text))
+                {
+                    var name = PlaceholderName(match);
+                    if (names.Contains(name) || Regex.IsMatch(name, @"^[^<>:""/\\|?*]+\.[\p{L}\p{N}_+-]{1,16}$"))
+                        found = true;
+                }
+                return text;
+            });
+            return found;
+        }
+
         internal static bool InsertPageMdAttachmentReference(ref string pageMdFileContent, Attachement attach, Func<Attachement, string> getAttachMdReferenceMethod)
         {
-            static string Normalize(string name) => Regex.Replace(name, @"\s+", " ").Trim();
             var name = attach.FriendlyFileName;
-            var normalized = Normalize(name);
+            var normalized = NormalizeName(name);
             // Collapsing spaces must not confuse two distinct files on the same page.
             var ambiguous = attach.ParentPage.Attachements.Any(a => a.Type == AttachementType.File
                 && !string.Equals(a.FriendlyFileName, name, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Normalize(a.FriendlyFileName), normalized, StringComparison.OrdinalIgnoreCase));
+                && string.Equals(NormalizeName(a.FriendlyFileName), normalized, StringComparison.OrdinalIgnoreCase));
             var replaced = false;
             var link = $"[{EscapeLabel(attach.FriendlyFileName)}]({getAttachMdReferenceMethod(attach)})";
             var pageMdFileContentModified = ConverterService.OutsideCode(pageMdFileContent, text =>
-                Regex.Replace(text, @"(?:\\<\\<|&lt;&lt;)(?<fileName>.*?)(?:\\>\\>|&gt;&gt;)", delegate (Match match)
+                Placeholder.Replace(text, delegate (Match match)
             {
-                var refFileName = WebUtility.HtmlDecode(Regex.Replace(match.Groups["fileName"].Value, @"\\([!-/:-@\[-`{-~])", "$1"));
-                if (!replaced && !ambiguous && Normalize(refFileName).Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                if (!replaced && !ambiguous && PlaceholderName(match).Equals(normalized, StringComparison.OrdinalIgnoreCase))
                 {
                     replaced = true;
                     if (IsInsideHtmlElement(text, match.Index, "table"))

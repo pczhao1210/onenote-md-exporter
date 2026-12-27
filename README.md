@@ -42,6 +42,10 @@ even when OneNote supplies a still first frame. An exact count and content match
 as-is only when it matches the source bytes. For animated GIFs the validator checks later frames
 and white artwork on transparency, not just the opening frame against white. Unreadable media is still reported.
 Diagnostic files stay outside the import directory. Reports can contain private titles and paths.
+On OneNote error `0x80042001`, the exporter retries temporary copies with fewer XML transformations
+and records the omitted steps. It requests a PDF of the original and skips checkpointing degraded
+conversions. If every changed copy is rejected it publishes the original page and keeps the warning.
+Double-angle text is flagged as an unresolved attachment only for file-like names or known attachments.
 The `Pages` list in the report maps original OneNote IDs and titles to exported paths and
 source backup IDs. A successful report is not a substitute for opening the imported notes.
 

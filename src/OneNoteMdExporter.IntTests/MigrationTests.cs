@@ -247,6 +247,34 @@ namespace alxnbl.OneNoteMdExporter.IntTests
         }
 
         [Test]
+        public void XmlRejection_RetriesOnlyChangedStepsAndDoesNotCacheDegradedCopy()
+        {
+            AppSettings.CheckpointDirectory = Path.Combine(root, "checkpoints");
+            office.ExtraXml = "<Outline><OEChildren><OE collapsed='1'><T><![CDATA[First]]></T></OE></OEChildren></Outline>" +
+                "<Outline><OEChildren><OE><T><![CDATA[Next]]></T></OE></OEChildren></Outline>";
+            office.AcceptWithoutSeparator = true;
+            var book = new Notebook { Title = "Fallback", OneNoteId = "book" };
+            var note = new MdExportService().ExportNotebook(book).Pages.Single();
+            Assert.That(office.Updates, Has.Count.EqualTo(2));
+            Assert.That(office.Updates.First(), Does.Contain("---"));
+            Assert.That(office.Updates.Last(), Does.Not.Contain("---").And.Not.Contain("collapsed").And.Contain("Next"));
+            Assert.That(office.Updates.All(xml => XElement.Parse(xml).Attribute("ID").Value == "clone"), Is.True);
+            Assert.That(note.Issues, Is.Empty);
+            Assert.That(note.Notices, Has.Some.Contains("without separators"));
+            Assert.That(note.Metrics.PdfFallbacks, Is.EqualTo(1));
+            Assert.That(office.PublishedIds, Is.EqualTo(new[] { "clone", "p1" }));
+            Assert.That(Directory.Exists(AppSettings.CheckpointDirectory), Is.False);
+        }
+
+        [TestCase(@"\<\< more information \>\>", false)]
+        [TestCase(@"`\<\<lost.txt\>\>`", false)]
+        [TestCase(@"&lt;&lt;lost\_1.txt&gt;&gt;", true)]
+        [TestCase(@"\<\<lost.txt\>\>", true)]
+        [TestCase(@"<<README>>", true)]
+        public void Placeholder_RequiresFileEvidenceOutsideCode(string text, bool expected)
+            => Assert.That(ExportServiceBase.HasUnresolvedAttachment(text, ["README"]), Is.EqualTo(expected));
+
+        [Test]
         public void XmlRejection_PublishesOriginalAndAttachesPdfWithoutHidingWarning()
         {
             office.ExtraXml = "<Outline><OE collapsed='1'><T>text</T></OE></Outline>";
@@ -547,6 +575,8 @@ namespace alxnbl.OneNoteMdExporter.IntTests
             public string ExtraXml { get; set; } = "";
             public bool FailWord { get; set; }
             public bool AddLinkedContent { get; set; }
+            public bool AcceptWithoutSeparator { get; set; }
+            public System.Collections.Generic.List<string> Updates { get; } = [];
             public string Placeholder { get; set; } = "file[1].txt";
             public string BrokenPage { get; set; }
             public string[] OriginalData { get; set; }
@@ -603,7 +633,10 @@ namespace alxnbl.OneNoteMdExporter.IntTests
                         break;
                     case "OpenHierarchy": args[2] = "temporary"; break;
                     case "CreateNewPage": args[1] = "clone"; break;
-                    case "UpdatePageContent": throw new COMException("0x80042001", unchecked((int)0x80042001));
+                    case "UpdatePageContent":
+                        Updates.Add((string)args[0]);
+                        if (AcceptWithoutSeparator && !Updates.Last().Contains("---")) break;
+                        throw new COMException("0x80042001", unchecked((int)0x80042001));
                     case "CloseNotebook": break;
                     case "Publish":
                         PublishedIds.Add((string)args[0]);
